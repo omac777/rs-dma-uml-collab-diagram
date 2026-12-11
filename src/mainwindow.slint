@@ -68,6 +68,7 @@ component WizardButton inherits Rectangle {
 }
 
 component MessageLabel inherits Rectangle {
+    in-out property <string> msg_id: "";
     in-out property <string> msg_seq: "";
     in-out property <string> msg_service: "";
     in-out property <length> msg_x: 0px;
@@ -75,6 +76,8 @@ component MessageLabel inherits Rectangle {
     in-out property <angle> msg_angle: 0deg;
     in-out property <bool> visible_msg: false;
     in-out property <bool> msg_reversed: false;
+
+    callback msg_clicked(string);
 
     x: msg_x;
     y: msg_y;
@@ -87,6 +90,8 @@ component MessageLabel inherits Rectangle {
         Rectangle {
             x: -layout.preferred-width / 2;
             y: -layout.preferred-height / 2;
+            width: layout.preferred-width;
+            height: layout.preferred-height;
 
             layout := HorizontalLayout {
                 spacing: 0px;
@@ -144,6 +149,15 @@ component MessageLabel inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+            }
+
+            // Click support: MessageLabel itself is a 0x0 rotated anchor, so
+            // the TouchArea sits on the inner chip-stack Rectangle, sized to
+            // the layout bounds, which keeps it aligned with the visible
+            // chips at any rotation angle.
+            TouchArea {
+                enabled: visible_msg;
+                clicked => { root.msg_clicked(root.msg_id); }
             }
         }
     }
@@ -913,6 +927,12 @@ export component MainWindow inherits Window {
     callback ingest_sources;
     callback show_sample;
     callback object_clicked(string);
+    // Message selection + properties-pane editing (message service name and
+    // direction). Wired by main.rs: on_message_clicked / on_apply_message_edit
+    // / on_apply_object_edit.
+    callback message_clicked(string);
+    callback apply_message_edit;
+    callback apply_object_edit;
     callback object_hovered(string, bool);
     callback association_clicked(string);
     callback association_line_clicked(string);
@@ -952,6 +972,15 @@ export component MainWindow inherits Window {
     in-out property <string> selected_obj_type: "";
     in-out property <length> selected_obj_center_x: 0px;
     in-out property <length> selected_obj_center_y: 0px;
+    // Message selection + edit buffers for the Properties pane. The message
+    // editor shows iff selected_msg_id != ""; the object editor shows iff
+    // selected_obj_id != "" && selected_msg_id == "", so the two are
+    // mutually exclusive.
+    in-out property <string> selected_msg_id: "";
+    in-out property <string> msg_edit_service_name: "";
+    in-out property <bool> msg_edit_reversed: false;
+    in-out property <string> obj_edit_attrs: "";
+    in-out property <string> obj_edit_services: "";
 
     property <length> divider_width: 6px;
     property <length> scrollbar_size: 20px;
@@ -1029,6 +1058,7 @@ export component MainWindow inherits Window {
             }
 
             for m[index] in canvas_msgs : MessageLabel {
+                msg_id: m.id;
                 msg_seq: m.seq;
                 msg_service: m.svc;
                 msg_x: m.x * 1px;
@@ -1036,6 +1066,7 @@ export component MainWindow inherits Window {
                 msg_angle: m.angle * 1deg;
                 msg_reversed: m.reversed;
                 visible_msg: true;
+                msg_clicked => { message_clicked(m.id); }
             }
         }
     }
@@ -1054,6 +1085,189 @@ export component MainWindow inherits Window {
         Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: #e0e0e0; }
         Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
         Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Yellow boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
+
+        // Properties-pane editors. `if` (not `visible:`) so a hidden editor
+        // leaves the layout tree entirely (T17 lesson). Explicit colors are
+        // pinned everywhere: the fluent style follows the OS color scheme and
+        // renders white text on the light backgrounds in dark mode.
+        VerticalLayout {
+            x: 15px;
+            y: 190px;
+            width: properties_width - 30px;
+            height: root.height - toolbar_height - 205px;
+            padding: 0px;
+            spacing: 6px;
+            alignment: start;
+
+            // Message editor: shows when a message label was clicked.
+            if (selected_msg_id != "") : Rectangle {
+                height: 208px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #d0d0d0;
+                border-radius: 4px;
+
+                Text {
+                    x: 10px; y: 8px;
+                    text: "Message";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: #212121;
+                }
+
+                Text {
+                    x: 10px; y: 30px;
+                    text: "Service name:";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 12px;
+                    font-weight: 400;
+                    color: #424242;
+                }
+
+                Rectangle {
+                    x: 10px; y: 48px; width: 276px; height: 30px;
+                    background: white;
+                    border-width: 1px;
+                    border-color: #1976d2;
+                    border-radius: 4px;
+                    TextInput {
+                        x: 8px; y: 5px; width: 260px; height: 20px;
+                        text <=> msg_edit_service_name;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 13px;
+                        color: #212121;
+                    }
+                }
+
+                // Direction toggle. Custom chips (not std CheckBox/ComboBox):
+                // explicit colors keep contrast in both OS color schemes and
+                // avoid the fluent dark-mode white-on-white text.
+                Rectangle {
+                    x: 10px; y: 88px;
+                    width: 136px; height: 28px;
+                    background: msg_edit_reversed ? #e0e0e0 : #1976d2;
+                    border-width: 1px;
+                    border-color: msg_edit_reversed ? #bdbdbd : #1565c0;
+                    border-radius: 4px;
+                    Text {
+                        x: 0px; y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: "⟵ Forward";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: msg_edit_reversed ? #212121 : white;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { msg_edit_reversed = false; } }
+                }
+                Rectangle {
+                    x: 148px; y: 88px;
+                    width: 138px; height: 28px;
+                    background: msg_edit_reversed ? #1976d2 : #e0e0e0;
+                    border-width: 1px;
+                    border-color: msg_edit_reversed ? #1565c0 : #bdbdbd;
+                    border-radius: 4px;
+                    Text {
+                        x: 0px; y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Reversed ⟶";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: msg_edit_reversed ? white : #212121;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { msg_edit_reversed = true; } }
+                }
+
+                WizardButton {
+                    x: 10px; y: 166px;
+                    label: "Apply";
+                    primary: true;
+                    clicked => { apply_message_edit(); }
+                }
+            }
+
+            // Object editor: shows when a duck-type object is selected and no
+            // message is selected (mutually exclusive with the message editor).
+            if (selected_obj_id != "" && selected_msg_id == "") : Rectangle {
+                height: 250px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #d0d0d0;
+                border-radius: 4px;
+
+                Text {
+                    x: 10px; y: 8px;
+                    text: "Type instantiation";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: #212121;
+                }
+
+                Text {
+                    x: 10px; y: 30px;
+                    text: "Attributes (comma-separated):";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 12px;
+                    font-weight: 400;
+                    color: #424242;
+                }
+
+                Rectangle {
+                    x: 10px; y: 48px; width: 276px; height: 56px;
+                    background: white;
+                    border-width: 1px;
+                    border-color: #1976d2;
+                    border-radius: 4px;
+                    TextInput {
+                        x: 8px; y: 6px; width: 260px; height: 44px;
+                        text <=> obj_edit_attrs;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 13px;
+                        color: #212121;
+                    }
+                }
+
+                Text {
+                    x: 10px; y: 112px;
+                    text: "Services (comma-separated):";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 12px;
+                    font-weight: 400;
+                    color: #424242;
+                }
+
+                Rectangle {
+                    x: 10px; y: 130px; width: 276px; height: 56px;
+                    background: white;
+                    border-width: 1px;
+                    border-color: #1976d2;
+                    border-radius: 4px;
+                    TextInput {
+                        x: 8px; y: 6px; width: 260px; height: 44px;
+                        text <=> obj_edit_services;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 13px;
+                        color: #212121;
+                    }
+                }
+
+                WizardButton {
+                    x: 10px; y: 206px;
+                    label: "Apply";
+                    primary: true;
+                    clicked => { apply_object_edit(); }
+                }
+            }
+        }
     }
 
     DuckTypeWizard {
