@@ -209,8 +209,14 @@ component ObjectRect inherits Rectangle {
             spacing: 2px;
             alignment: start;
 
-            Text {
-                visible: attrs_text != "";
+            // `if` (not `visible:`) so an empty compartment leaves the layout
+            // tree entirely. `visible: false` lowers to a Clip that still
+            // reports a layout info (stretch:1, one line of min height), so the
+            // empty attrs/services compartments were each reserving ~17px of
+            // phantom space plus 2px spacing inside this VerticalLayout, while
+            // the height formula above counted them as 0. That 34px shortfall
+            // is what clipped a long enum's wrapped lines (T17).
+            if (attrs_text != "") : Text {
                 width: parent.width;
                 wrap: word-wrap;
                 text: attrs_text;
@@ -219,8 +225,7 @@ component ObjectRect inherits Rectangle {
                 font-weight: 400;
                 color: #0d47a1;
             }
-            Text {
-                visible: svc_text != "";
+            if (svc_text != "") : Text {
                 width: parent.width;
                 wrap: word-wrap;
                 text: svc_text;
@@ -229,8 +234,7 @@ component ObjectRect inherits Rectangle {
                 font-weight: 400;
                 color: #0d47a1;
             }
-            Text {
-                visible: enum_text != "";
+            if (enum_text != "") : Text {
                 width: parent.width;
                 wrap: word-wrap;
                 text: enum_text;
