@@ -802,16 +802,13 @@ export component MainWindow inherits Window {
     in-out property <length> properties_width: 320px;
     in-out property <length> scroll_x: 0px;
     in-out property <length> scroll_y: 0px;
-    in-out property <string> selected_id: "";
-    in-out property <string> selected_name: "";
-    in-out property <string> selected_type: "";
+    in-out property <bool> creating_association: false;
+    in-out property <bool> creating_message: false;
+    in-out property <bool> show_type_dialog: false;
     in-out property <bool> selected_obj_trait: false;
     in-out property <length> selected_obj_x: 0px;
     in-out property <length> selected_obj_y: 0px;
     in-out property <bool> has_selection: false;
-    in-out property <bool> creating_association: false;
-    in-out property <bool> creating_message: false;
-    in-out property <bool> show_type_dialog: false;
     in-out property <string> dialog_selected_type: "";
     in-out property <string> dialog_object_name: "";
     in-out property <int> dialog_current_step: 0;
@@ -921,8 +918,9 @@ export component MainWindow inherits Window {
         x: root.width - properties_width; y: toolbar_height; width: properties_width; height: root.height - toolbar_height;
         background: #fafafa; border-width: 1px; border-color: #cccccc;
         Text { x: 15px; y: 15px; text: "Properties"; font-family: "Atkinson Hyperlegible Mono"; font-size: 16px; font-weight: 700; color: #212121; }
-        Text { x: 15px; y: 50px; text: "Selected: " + (selected_id != "" ? selected_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
-        Text { x: 15px; y: 85px; text: "Type: " + selected_type; font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
+        // T15: bind to the selected_obj_* properties render_all actually sets.
+        Text { x: 15px; y: 50px; text: "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
+        Text { x: 15px; y: 85px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
         Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: #e0e0e0; }
         Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
     }

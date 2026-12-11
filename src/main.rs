@@ -20,17 +20,28 @@ fn main() {
     let selected_obj_id = Rc::new(RefCell::new(Option::<String>::None));
     let assoc_source_id = Rc::new(RefCell::new(None::<String>));
     let ingested_types = Rc::new(RefCell::new(Vec::<RustType>::new()));
-    let _next_msg_seq = Rc::new(RefCell::new(1));
+    // Monotonic counters: never reused, reseeded on Open so loaded
+    // projects cannot collide with freshly created ids.
+    let next_obj_num = Rc::new(RefCell::new(1u32));
+    let next_msg_num = Rc::new(RefCell::new(1u32));
     
     render_all(&main_window, &project.borrow(), selected_obj_id.borrow().as_deref());
 
     // === NEW PROJECT ===
     let proj1 = project.clone();
     let sel1 = selected_obj_id.clone();
+    let hist1 = history.clone();
+    let assoc_src1 = assoc_source_id.clone();
+    let next_obj1 = next_obj_num.clone();
+    let next_msg1 = next_msg_num.clone();
     let win1 = main_window.clone_strong();
     main_window.on_new_project(move || {
         *proj1.borrow_mut() = RucdProject::new("Untitled");
         *sel1.borrow_mut() = None;
+        *assoc_src1.borrow_mut() = None;
+        hist1.borrow_mut().clear();
+        *next_obj1.borrow_mut() = 1;
+        *next_msg1.borrow_mut() = 1;
         win1.set_project_name("Untitled".into());
         render_all(&win1, &proj1.borrow(), None);
         println!("rust-side: ✓ New project created");
@@ -39,6 +50,11 @@ fn main() {
     // === OPEN PROJECT ===
     let proj2 = project.clone();
     let sel2 = selected_obj_id.clone();
+    let hist2 = history.clone();
+    let types2 = ingested_types.clone();
+    let next_obj2 = next_obj_num.clone();
+    let next_msg2 = next_msg_num.clone();
+    let assoc_src_open = assoc_source_id.clone();
     let win2 = main_window.clone_strong();
     main_window.on_open_project(move || {
         let dialog = rfd::FileDialog::new()
@@ -50,6 +66,20 @@ fn main() {
                 Ok(p) => {
                     *proj2.borrow_mut() = p;
                     *sel2.borrow_mut() = None;
+                    *assoc_src_open.borrow_mut() = None;
+                    hist2.borrow_mut().clear();
+                    // Reseed counters above every loaded id so new
+                    // objects/messages never collide with the file.
+                    let (max_obj, max_msg) = {
+                        let pr = proj2.borrow();
+                        let mo = pr.objects.iter().filter_map(|o| o.id.strip_prefix("obj").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
+                        let mm = pr.messages.iter().filter_map(|m| m.id.strip_prefix("msg_").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
+                        (mo, mm)
+                    };
+                    *next_obj2.borrow_mut() = max_obj + 1;
+                    *next_msg2.borrow_mut() = max_msg + 1;
+                    // Ingested types live in the project, so they survive save/load.
+                    *types2.borrow_mut() = proj2.borrow().ingested_types.clone();
                     let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
                     win2.set_project_name(filename.into());
                     render_all(&win2, &proj2.borrow(), None);
@@ -207,7 +237,7 @@ fn main() {
     });    
 
     // === INGEST RUST DIRECTORY ===
-    let _proj4 = project.clone();
+    let proj4 = project.clone();
     let types4 = ingested_types.clone();
     let sel4 = selected_obj_id.clone();
     let win4 = main_window.clone_strong();
@@ -222,6 +252,9 @@ fn main() {
             
             *types4.borrow_mut() = types;
             *sel4.borrow_mut() = None;
+            
+            // Persist into the project so Ingest survives Save/Open.
+            proj4.borrow_mut().ingested_types = types4.borrow().clone();
             
             // Update UI with ALL ingested type names (was fixed 4 slots).
             let types_borrow = types4.borrow();
@@ -326,6 +359,7 @@ fn main() {
     let proj_confirm = project.clone();
     let hist_confirm = history.clone();
     let sel_confirm = selected_obj_id.clone();
+    let next_obj_confirm = next_obj_num.clone();
     let types_ingest_for_confirm = ingested_types.clone();
 
     main_window.on_dialog_confirmed(move || {
@@ -411,8 +445,10 @@ fn main() {
 
 	let display_name = format!("{}: {}", inst_name.trim(), final_type_name);
 
+	let obj_num = *next_obj_confirm.borrow_mut();
+	*next_obj_confirm.borrow_mut() = obj_num + 1;
+
 	let mut proj_mut = proj_confirm.borrow_mut();
-	let obj_num = proj_mut.objects.len() + 1;
 	let row = ((obj_num - 1) / 4) as f64;
 	let col = ((obj_num - 1) % 4) as f64;
 
@@ -452,7 +488,7 @@ fn main() {
 	win_confirm.set_dialog_selected_type("".into());
 
 	// Auto-layout and render
-	layout_objects_internal(&proj_confirm);
+	layout_objects_internal(&proj_confirm, &hist_confirm);
 	render_all(&win_confirm, &proj_confirm.borrow(), sel_confirm.borrow().as_deref());
     });
 
@@ -472,12 +508,14 @@ fn main() {
     let proj6b = project.clone();
     let assoc_src2 = assoc_source_id.clone();
     let sel6b = selected_obj_id.clone();
+    let hist6b = history.clone();
     main_window.on_object_clicked(move |obj_id: slint::SharedString| {
         let id = obj_id.to_string();
         let is_assoc_mode = win6b.get_creating_association();
         
         if is_assoc_mode {
-            if let Some(source) = assoc_src2.borrow().clone() {
+            let source = assoc_src2.borrow().clone();
+            if let Some(source) = source {
                 // Second object clicked - create association
                 let target = id;
                 if source == target {
@@ -497,23 +535,26 @@ fn main() {
                 
                 if exists {
                     println!("rust-side: ⚠ Association already exists between {} and {}", source, target);
+                    drop(proj_mut);
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
                     render_all(&win6b, &proj6b.borrow(), None);
                     return;
                 }
                 
-                proj_mut.associations.push(Association {
+                let new_assoc = Association {
                     id: format!("assoc_{}_{}", source, target),
                     source_id: source.clone(),
                     target_id: target.clone(),
-                });
+                };
+                proj_mut.associations.push(new_assoc.clone());
+                drop(proj_mut);
+                hist6b.borrow_mut().push(rs_dma_lib::history::Action::CreateAssociation(new_assoc));
                 
                 println!("rust-side: ✓ Created association: {} → {}", source, target);
                 win6b.set_creating_association(false);
                 *assoc_src2.borrow_mut() = None;
                 *sel6b.borrow_mut() = None;
-                drop(proj_mut);
                 
                 render_all(&win6b, &proj6b.borrow(), None);
             } else {
@@ -537,6 +578,8 @@ fn main() {
     let msg_proj = project.clone();
     let msg_window = main_window.clone_strong();
     let msg_ingested = ingested_types.clone();
+    let msg_hist = history.clone();
+    let msg_next = next_msg_num.clone();
     
     main_window.on_add_message(move || {
         msg_window.set_creating_message(true);
@@ -573,16 +616,23 @@ fn main() {
             let msg_count = proj_mut.messages.iter()
                 .filter(|m| m.association_id == assoc_id).count();
             let seq_num = format!("{}.1", msg_count + 1);
-            let msg_id = format!("msg_{}", proj_mut.messages.len());
+            let msg_id = {
+                let n = *msg_next.borrow_mut();
+                *msg_next.borrow_mut() = n + 1;
+                format!("msg_{}", n)
+            };
             
-            proj_mut.messages.push(Message {
+            let new_msg = Message {
                 id: msg_id,
                 association_id: assoc_id,
                 sequence_number: seq_num.clone(),
                 service_name: service_name.clone(),
                 source_object_id: source_id,
                 target_object_id: target_id,
-            });
+            };
+            proj_mut.messages.push(new_msg.clone());
+            drop(proj_mut);
+            msg_hist.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(new_msg));
             
             println!("rust-side: ✓ Message created: {} → {}", seq_num, service_name);
         }
@@ -595,20 +645,26 @@ fn main() {
     let msg_proj2 = project.clone();
     let msg_window2 = main_window.clone_strong();
     let msg_ingested2 = ingested_types.clone();
+    let msg_hist2 = history.clone();
+    let msg_next2 = next_msg_num.clone();
     
-    main_window.on_association_line_clicked(move |_assoc_id: slint::SharedString| {
+    main_window.on_association_line_clicked(move |clicked_id: slint::SharedString| {
         let is_msg_mode = msg_window2.get_creating_message();
         
         if !is_msg_mode { return; }
         
-        // Get first association for demo
+        // Use the association the user actually clicked.
+        let want_id = clicked_id.to_string();
         let (assoc_id, target_id, source_id) = {
             let proj_borrow = msg_proj2.borrow();
             if proj_borrow.associations.is_empty() {
                 println!("rust-side: ⚠ No associations");
                 return;
             }
-            let assoc = &proj_borrow.associations[0];
+            let assoc = proj_borrow.associations.iter()
+                .find(|a| a.id == want_id)
+                .or_else(|| proj_borrow.associations.first())
+                .expect("checked empty above");
             (assoc.id.clone(), assoc.target_id.clone(), assoc.source_id.clone())
         };
         
@@ -633,16 +689,23 @@ fn main() {
             let msg_count = proj_mut.messages.iter()
                 .filter(|m| m.association_id == assoc_id).count();
             let seq_num = format!("{}.1", msg_count + 1);
-            let msg_id = format!("msg_{}", proj_mut.messages.len());
+            let msg_id = {
+                let n = *msg_next2.borrow_mut();
+                *msg_next2.borrow_mut() = n + 1;
+                format!("msg_{}", n)
+            };
             
-            proj_mut.messages.push(Message {
+            let new_msg = Message {
                 id: msg_id,
                 association_id: assoc_id,
                 sequence_number: seq_num.clone(),
                 service_name: service_name.clone(),
                 source_object_id: source_id,
                 target_object_id: target_id,
-            });
+            };
+            proj_mut.messages.push(new_msg.clone());
+            drop(proj_mut);
+            msg_hist2.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(new_msg));
             
             println!("rust-side: ✓ Message created: {} → {}", seq_num, service_name);
         }
@@ -655,11 +718,21 @@ fn main() {
     let win7 = main_window.clone_strong();
     let proj7 = project.clone();
     let sel7b = selected_obj_id.clone();
+    let hist7 = history.clone();
+    let next_msg7 = next_msg_num.clone();
     main_window.on_show_sample(move || {
         let mut pb = proj7.borrow_mut();
         pb.objects.clear();
         pb.associations.clear();
         pb.messages.clear();
+        drop(pb);
+        // Sample replaces the diagram: stale history would resurrect
+        // sample actions into whatever comes next. Reset counters too so
+        // later adds never collide with the sample's msg1..msg9 ids.
+        hist7.borrow_mut().clear();
+        *next_msg7.borrow_mut() = 10;
+        {
+        let mut pb = proj7.borrow_mut();
         
         // Create 3 objects in triangle layout
         pb.objects.push(ObjectInstantiation {
@@ -727,14 +800,16 @@ fn main() {
         *sel7b.borrow_mut() = None;
         render_all(&win7, &proj7.borrow(), None);
         println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
+        }
     });
 
     // === LAYOUT OBJECTS ===
     let win8 = main_window.clone_strong();
     let assoc_src3 = assoc_source_id.clone();
     let sel8 = selected_obj_id.clone();
+    let hist8 = history.clone();
     main_window.on_layout_objects(move || {
-        layout_objects_internal(&project);
+        layout_objects_internal(&project, &hist8);
         win8.set_creating_association(false);
         *assoc_src3.borrow_mut() = None;
         render_all(&win8, &project.borrow(), sel8.borrow().as_deref());
@@ -895,20 +970,51 @@ fn find_association_endpoints(proj: &RucdProject, assoc: &Association) -> Option
     Some((src_center, tgt_center))
 }
 
-fn layout_objects_internal(project: &Rc<RefCell<RucdProject>>) {
-    let mut proj_mut = project.borrow_mut();
-    if proj_mut.objects.is_empty() {
-        println!("rust-side:  No objects to layout");
-        return;
-    }
+fn layout_objects_internal(
+    project: &Rc<RefCell<RucdProject>>,
+    history: &Rc<RefCell<rs_dma_lib::history::History>>,
+) {
+    // Snapshot before mutating so Layout is undoable (T5a).
+    let before: Vec<(String, f64, f64)> = {
+        let proj = project.borrow();
+        if proj.objects.is_empty() {
+            println!("rust-side:  No objects to layout");
+            return;
+        }
+        proj.objects.iter().map(|o| (o.id.clone(), o.x, o.y)).collect()
+    };
 
     // Canvas geometry mirrors MainWindow in mainwindow.slint:
     // canvas_width  = 1200 - properties_width(320) - divider(6) - scrollbar(20)
     // canvas_height = 750  - toolbar_height(50)    - scrollbar(20)
     let canvas = rs_dma_lib::layout::Canvas::new(854.0, 680.0, 40.0);
 
-    let count = proj_mut.objects.len();
-    rs_dma_lib::layout::apply_equal_gravity(&mut proj_mut.objects, canvas);
+    let count = before.len();
+    {
+        let mut proj_mut = project.borrow_mut();
+        rs_dma_lib::layout::apply_equal_gravity(&mut proj_mut.objects, canvas);
+    }
+
+    // One MoveDuckType per object that actually moved; the undo handler
+    // already restores old_x/old_y and redo re-applies new_x/new_y.
+    let after: Vec<(String, f64, f64)> = {
+        let proj = project.borrow();
+        proj.objects.iter().map(|o| (o.id.clone(), o.x, o.y)).collect()
+    };
+    let mut hist = history.borrow_mut();
+    for (id, old_x, old_y) in &before {
+        if let Some((_, new_x, new_y)) = after.iter().find(|(aid, _, _)| aid == id) {
+            if (new_x - old_x).abs() > f64::EPSILON || (new_y - old_y).abs() > f64::EPSILON {
+                hist.push(rs_dma_lib::history::Action::MoveDuckType {
+                    id: id.clone(),
+                    old_x: *old_x,
+                    old_y: *old_y,
+                    new_x: *new_x,
+                    new_y: *new_y,
+                });
+            }
+        }
+    }
 
     println!("rust-side: ✓ Layout: {} objects, equal-gravity n-body simulation", count);
 }
