@@ -133,8 +133,10 @@ component ObjectRect inherits Rectangle {
     callback obj_clicked(string);
 
     // Per-compartment content heights, measured on the hidden measuring
-    // Texts below (preferred-height is only available on elements in this
-    // pinned slint, not on string values). 0 when that compartment is empty.
+    // Texts below. The measurers are width-constrained to the compartment's
+    // usable width and word-wrap, so preferred-height counts wrapped lines
+    // too (T17: a long enum group wraps and the old unwrapped measure made
+    // the box too short, clipping the variants off). 0 when empty.
     private property <length> a_h: attrs_text != "" ? a_m.preferred-height : 0px;
     private property <length> s_h: svc_text  != "" ? s_m.preferred-height : 0px;
     private property <length> e_h: enum_text != "" ? e_m.preferred-height : 0px;
@@ -143,10 +145,11 @@ component ObjectRect inherits Rectangle {
     x: obj_x;
     y: obj_y;
     width: obj_w;
-    // 28px name header + 1px separator + compartments + padding; falls back
-    // to the model height (obj_h) when the type has no compartments so the
-    // Sample Objects boxes render pixel-identical to the fixed-slot version.
-    height: (visible_obj && has_comp) ? 29px + a_h + s_h + e_h : obj_h;
+    // 29px name header + separator + compartments + 6px body padding;
+    // falls back to the model height (obj_h) when the type has no
+    // compartments so the Sample Objects boxes render pixel-identical to
+    // the fixed-slot version.
+    height: (visible_obj && has_comp) ? 34px + a_h + s_h + e_h : obj_h;
     background: visible_obj ? #e3f2fd : transparent;
     border-width: visible_obj ? ((is_selected || selection_state > 0) ? 4px : 2px) : 0px;
     border-color: is_selected ? #1565c0 :
@@ -208,6 +211,8 @@ component ObjectRect inherits Rectangle {
 
             Text {
                 visible: attrs_text != "";
+                width: parent.width;
+                wrap: word-wrap;
                 text: attrs_text;
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
@@ -216,6 +221,8 @@ component ObjectRect inherits Rectangle {
             }
             Text {
                 visible: svc_text != "";
+                width: parent.width;
+                wrap: word-wrap;
                 text: svc_text;
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
@@ -224,6 +231,8 @@ component ObjectRect inherits Rectangle {
             }
             Text {
                 visible: enum_text != "";
+                width: parent.width;
+                wrap: word-wrap;
                 text: enum_text;
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
@@ -232,10 +241,13 @@ component ObjectRect inherits Rectangle {
             }
         }
 
-        // Off-canvas measurers: same font/style as the visible lists so
-        // preferred-height gives the exact rendered height.
+        // Off-canvas measurers: same font/style/width/wrap as the visible
+        // lists so preferred-height gives the exact rendered height.
         a_m := Text {
             x: -10000px;
+            width: root.width - 8px;
+            wrap: word-wrap;
+            overflow: clip;
             text: attrs_text;
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 12px;
@@ -243,6 +255,9 @@ component ObjectRect inherits Rectangle {
         }
         s_m := Text {
             x: -10000px;
+            width: root.width - 8px;
+            wrap: word-wrap;
+            overflow: clip;
             text: svc_text;
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 12px;
@@ -250,6 +265,9 @@ component ObjectRect inherits Rectangle {
         }
         e_m := Text {
             x: -10000px;
+            width: root.width - 8px;
+            wrap: word-wrap;
+            overflow: clip;
             text: enum_text;
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 12px;
