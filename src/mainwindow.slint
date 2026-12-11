@@ -1,4 +1,6 @@
-import { Button } from "std-widgets.slint";
+// Custom high-contrast button components (no std-widgets: the default fluent
+// style follows the OS color scheme and renders white text on the white
+// wizard dialog in dark mode).
 
 // Custom button component for the toolbar to use the specific font
 component MenuButton inherits Rectangle {
@@ -25,6 +27,39 @@ component MenuButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         color: #222222;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// High-contrast wizard navigation button. Explicit colors, independent of the
+// OS color scheme (the std fluent Button picks white text in dark mode).
+component WizardButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> primary: false;
+    callback clicked;
+
+    width: txt.preferred_width + 28px;
+    height: 32px;
+    background: primary ? #1976d2 : #e0e0e0;
+    border-width: 1px;
+    border-color: primary ? #1565c0 : #bdbdbd;
+    border-radius: 4px;
+
+    txt := Text {
+        x: 14px;
+        y: 0px;
+        width: parent.width - 28px;
+        height: parent.height;
+        text: label;
+        font-family: "Atkinson Hyperlegible Mono";
+        font-size: 13px;
+        font-weight: 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: primary ? white : #212121;
     }
 
     TouchArea {
@@ -555,6 +590,9 @@ component DuckTypeWizard inherits Rectangle {
                     text <=> type_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
+                    // Explicit dark fg: the fluent style picks white text in
+                    // dark mode, invisible on the white input background.
+                    color: #212121;
                 }
             }
         }
@@ -602,6 +640,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
+                    color: #212121;
                     text <=> fields_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -662,6 +701,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
+                    color: #212121;
                     text <=> services_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -725,6 +765,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
+                    color: #212121;
                     text <=> enums_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -798,6 +839,7 @@ component DuckTypeWizard inherits Rectangle {
                     text <=> instantiation_name_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
+                    color: #212121;
                 }
             }
 
@@ -813,25 +855,30 @@ component DuckTypeWizard inherits Rectangle {
         }
 
         // Navigation buttons
-        Button {
+        // Custom WizardButton (not the std fluent Button): the fluent style
+        // follows the OS color scheme, so on a dark-mode desktop its text
+        // renders white-ish on this white dialog (invisible). This component
+        // pins bg/fg explicitly so contrast is guaranteed either way.
+        WizardButton {
             x: 20px;
             y: 350px;
-            text: "Cancel";
+            label: "Cancel";
             clicked => { cancel_wizard(); }
         }
 
-        Button {
+        WizardButton {
             x: 280px;
             y: 350px;
-            text: current_step > 0 ? "Previous" : "";
+            label: current_step > 0 ? "Previous" : "";
             visible: current_step > 0;
             clicked => { previous_step(); }
         }
 
-        Button {
+        WizardButton {
             x: 380px;
             y: 350px;
-            text: current_step < 4 ? "Next" : "Create";
+            label: current_step < 4 ? "Next" : "Create";
+            primary: true;
             clicked => { 
                 if current_step < 4 {
                     next_step();
@@ -842,6 +889,7 @@ component DuckTypeWizard inherits Rectangle {
         }
     }
 }
+
 
 export component MainWindow inherits Window {
     width: 1200px;
