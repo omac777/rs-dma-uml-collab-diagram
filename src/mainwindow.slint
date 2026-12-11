@@ -39,6 +39,7 @@ component MessageLabel inherits Rectangle {
     in-out property <length> msg_y: 0px;
     in-out property <angle> msg_angle: 0deg;
     in-out property <bool> visible_msg: false;
+    in-out property <bool> msg_reversed: false;
 
     x: msg_x;
     y: msg_y;
@@ -95,7 +96,7 @@ component MessageLabel inherits Rectangle {
                     height: 18px;
                     visible: visible_msg;
                     t3 := Text {
-                        text: "➔";
+                        text: root.msg_reversed ? "⬅" : "➔";
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 11px;
                         font-weight: 400;
@@ -330,6 +331,7 @@ struct CanvasMsg {
     x: float,
     y: float,
     angle: float,     // degrees
+    reversed: bool,   // message runs target->source; flips the arrow only
 }
 
 component DuckTypeWizard inherits Rectangle {
@@ -905,6 +907,7 @@ export component MainWindow inherits Window {
                 msg_x: m.x * 1px;
                 msg_y: m.y * 1px;
                 msg_angle: m.angle * 1deg;
+                msg_reversed: m.reversed;
                 visible_msg: true;
             }
         }

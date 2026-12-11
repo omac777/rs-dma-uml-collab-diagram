@@ -818,7 +818,21 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
 
             let is_reversed = msg.source_object_id == assoc.target_id;
             let base_angle = dy.atan2(dx);
-            let final_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
+            // True on-screen direction of the message (source->target, or
+            // flipped when the message runs against the association).
+            let dir_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
+            // Normalize the label rotation into (-90, 90] so text is always
+            // readable, whatever the association's storage direction is.
+            let mut final_angle = dir_angle;
+            while final_angle > std::f64::consts::FRAC_PI_2 {
+                final_angle -= std::f64::consts::PI;
+            }
+            while final_angle <= -std::f64::consts::FRAC_PI_2 {
+                final_angle += std::f64::consts::PI;
+            }
+            // The arrow glyph points along the true direction: left arrow
+            // whenever the direction has a negative x component.
+            let arrow_points_left = dir_angle.cos() < 0.0;
 
             let msgs_on_assoc: Vec<_> = proj.messages.iter()
                 .filter(|m| m.association_id == msg.association_id)
@@ -828,13 +842,18 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
                 .position(|m| m.id == msg.id)
                 .unwrap_or(0) as f64;
 
-            let mid_x = (src.0 + tgt.0) / 2.0;
-            let mid_y = (src.1 + tgt.1) / 2.0;
-
-            let spacing = 18.0;
-            let center_offset = (msg_index - (msg_count - 1.0) / 2.0) * spacing;
-            let msg_x = mid_x + (-dy / length) * center_offset;
-            let msg_y = mid_y + (dx / length) * center_offset;
+            // Distribute messages ALONG the association line (not in a
+            // perpendicular pile at the midpoint). t is the fractional
+            // position along src->tgt, spread evenly and kept off the
+            // endpoints so labels never sit on top of the object boxes.
+            let t = if msg_count <= 1.0 {
+                0.5
+            } else {
+                let frac = (msg_index + 1.0) / (msg_count + 1.0);
+                frac.clamp(0.15, 0.85)
+            };
+            let msg_x = src.0 + t * dx;
+            let msg_y = src.1 + t * dy;
 
             Some(CanvasMsg {
                 id: msg.id.clone().into(),
@@ -843,6 +862,7 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
                 x: msg_x as f32,
                 y: msg_y as f32,
                 angle: final_angle.to_degrees() as f32,
+                reversed: arrow_points_left,
             })
         }).collect();
     window.set_canvas_msgs(ModelRc::new(VecModel::from_slice(&msgs)));
