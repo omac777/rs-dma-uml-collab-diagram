@@ -91,6 +91,10 @@ component MessageLabel inherits Rectangle {
                 }
 
                 Rectangle {
+                    // Original "Sample Objects" style: orange direction chip.
+                    // The glyph flips (➔ / ⬅) so it always points along the
+                    // true message direction, and the whole label rotates
+                    // with the message.
                     background: #FF9800;
                     width: t3.preferred_width + 4px;
                     height: 18px;
