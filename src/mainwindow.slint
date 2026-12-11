@@ -114,40 +114,149 @@ component ObjectRect inherits Rectangle {
     in-out property <string> obj_name: "";
     in-out property <length> obj_x: 0px;
     in-out property <length> obj_y: 0px;
+    in-out property <length> obj_w: 150px;
+    in-out property <length> obj_h: 80px;
     in-out property <bool> visible_obj: false;
     in-out property <int> selection_state: 0;
     in-out property <bool> is_selected: false;
+    // Type compartments (attributes / services / enums). Empty string hides
+    // the compartment, so a plain sample object renders exactly as before.
+    in property <string> attrs_text: "";
+    in property <string> svc_text: "";
+    in property <string> enum_text: "";
+
+    callback obj_clicked(string);
+
+    // Per-compartment content heights, measured on the hidden measuring
+    // Texts below (preferred-height is only available on elements in this
+    // pinned slint, not on string values). 0 when that compartment is empty.
+    private property <length> a_h: attrs_text != "" ? a_m.preferred-height : 0px;
+    private property <length> s_h: svc_text  != "" ? s_m.preferred-height : 0px;
+    private property <length> e_h: enum_text != "" ? e_m.preferred-height : 0px;
+    private property <bool> has_comp: a_h > 0px || s_h > 0px || e_h > 0px;
 
     x: obj_x;
     y: obj_y;
-    width: 150px;
-    height: 80px;
+    width: obj_w;
+    // 28px name header + 1px separator + compartments + padding; falls back
+    // to the model height (obj_h) when the type has no compartments so the
+    // Sample Objects boxes render pixel-identical to the fixed-slot version.
+    height: (visible_obj && has_comp) ? 29px + a_h + s_h + e_h : obj_h;
     background: visible_obj ? #e3f2fd : transparent;
-    border-width: visible_obj ? (selection_state > 0 ? 4px : 2px) : 0px;
-    border-color: selection_state == 1 ? #42a5f5 :
+    border-width: visible_obj ? ((is_selected || selection_state > 0) ? 4px : 2px) : 0px;
+    border-color: is_selected ? #1565c0 :
+                  selection_state == 1 ? #42a5f5 :
                   selection_state == 2 ? #1976d2 :
                   selection_state == 3 ? #66bb6a :
                   selection_state == 4 ? #2e7d32 :
                   #1976d2;
     border-radius: 4px;
+    clip: true;
 
     Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
     Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
     Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
     Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
 
-    Text {
+    // Name header compartment: identical style to the old single-name box.
+    Rectangle {
         x: 0px;
         y: 0px;
-        width: 150px;
-        height: 80px;
-        text: obj_name;
-        font-family: "Atkinson Hyperlegible Mono";
-        font-size: 14px;
-        font-weight: 400;
-        color: #0d47a1;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        width: root.width;
+        height: 28px;
+
+        Text {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            text: obj_name;
+            font-family: "Atkinson Hyperlegible Mono";
+            font-size: 14px;
+            font-weight: 400;
+            color: #0d47a1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Compartment body: separator line + preformatted member lists.
+    // Same font family one size down so the style reads identical.
+    Rectangle {
+        visible: attrs_text != "" || svc_text != "" || enum_text != "";
+        x: 0px;
+        y: 28px;
+        width: root.width;
+        height: root.height - 28px;
+
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: #1976d2; }
+
+        VerticalLayout {
+            x: 4px;
+            y: 3px;
+            width: parent.width - 8px;
+            height: parent.height - 4px;
+            padding: 0px;
+            spacing: 2px;
+            alignment: start;
+
+            Text {
+                visible: attrs_text != "";
+                text: attrs_text;
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: #0d47a1;
+            }
+            Text {
+                visible: svc_text != "";
+                text: svc_text;
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: #0d47a1;
+            }
+            Text {
+                visible: enum_text != "";
+                text: enum_text;
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: #0d47a1;
+            }
+        }
+
+        // Off-canvas measurers: same font/style as the visible lists so
+        // preferred-height gives the exact rendered height.
+        a_m := Text {
+            x: -10000px;
+            text: attrs_text;
+            font-family: "Atkinson Hyperlegible Mono";
+            font-size: 12px;
+            font-weight: 400;
+        }
+        s_m := Text {
+            x: -10000px;
+            text: svc_text;
+            font-family: "Atkinson Hyperlegible Mono";
+            font-size: 12px;
+            font-weight: 400;
+        }
+        e_m := Text {
+            x: -10000px;
+            text: enum_text;
+            font-family: "Atkinson Hyperlegible Mono";
+            font-size: 12px;
+            font-weight: 400;
+        }
+    }
+
+    // Click support: the fixed-slot version had no TouchArea, so
+    // object_clicked never fired from the canvas.
+    TouchArea {
+        enabled: visible_obj;
+        clicked => { root.obj_clicked(root.obj_id); }
     }
 }
 
@@ -188,60 +297,51 @@ component AssociationLine inherits Rectangle {
     }
 }
 
-component YellowDebugRect inherits Rectangle {
-    in-out property <length> yd_x: 0px;
-    in-out property <length> yd_y: 0px;
-    in-out property <angle> yd_angle: 0deg;
-    in-out property <string> yd_text: "";
-    in-out property <bool> yd_visible: false;
+// Canvas item structs: consumed by the three ForEach loops in MainWindow.
+// One struct per canvas element kind; all fields come straight from the
+// project model, so nothing is silently dropped anymore.
+struct CanvasObject {
+    id: string,        // object id, used for click selection
+    name: string,      // display name ("A: App")
+    type_name: string, // duck-type name
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    selected: bool,
+    attrs_text: string, // "name: ty" per line
+    svc_text: string,   // service name per line
+    enum_text: string,  // "Name { V1, V2 }" per line
+}
 
-    x: yd_x;
-    y: yd_y;
-    width: 0px;
-    height: 0px;
-    clip: false;
+struct CanvasAssoc {
+    id: string,
+    x: float,        // midpoint x
+    y: float,        // midpoint y
+    len: float,      // full association length
+    angle: float,    // degrees
+    sel_state: int,  // 0 = normal
+}
 
-    Rectangle {
-        transform-rotation: yd_angle;
-        Rectangle {
-            x: -50px;
-            y: -9px;
-            width: 100px;
-            height: 18px;
-            background: yellow;
-            border-width: 1px;
-            border-color: black;
-            visible: yd_visible;
-
-            Text {
-                x: 0px;
-                y: 0px;
-                width: 100px;
-                height: 18px;
-                color: black;
-                font-family: "Atkinson Hyperlegible Mono";
-                font-size: 12px;
-                font-weight: 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                text: yd_text;
-            }
-        }
-    }
+struct CanvasMsg {
+    id: string,
+    seq: string,      // sequence label ("1.1")
+    svc: string,      // service name
+    x: float,
+    y: float,
+    angle: float,     // degrees
 }
 
 component DuckTypeWizard inherits Rectangle {
     // Wizard state
     in-out property <bool> visible_wizard: false;
-    in-out property <int> current_step: 0;  // 0=type, 1=fields, 2=services, 3=name
+    in-out property <int> current_step: 0;  // 0=type, 1=fields, 2=services, 3=enums, 4=name
     
     // Step 1: Type selection/input
     in-out property <string> type_input: "";
     in-out property <bool> has_ingested_types: false;
-    in-out property <string> ingested_type1: "";
-    in-out property <string> ingested_type2: "";
-    in-out property <string> ingested_type3: "";
-    in-out property <string> ingested_type4: "";
+    // Dynamic list of ingested type names (was fixed ingested_type1..4).
+    in-out property <[string]> ingested_types: [];
     in-out property <string> selected_ingested_type: "";
     
     // Step 2: Fields
@@ -249,6 +349,9 @@ component DuckTypeWizard inherits Rectangle {
     
     // Step 3: Services
     in-out property <string> services_input: "";
+    
+    // Step 3b: Enumerations (groups separated by ';', "Name: V1, V2")
+    in-out property <string> enums_input: "";
     
     // Step 4: Instantiation name
     in-out property <string> instantiation_name_input: "";
@@ -258,10 +361,10 @@ component DuckTypeWizard inherits Rectangle {
     callback next_step;
     callback cancel_wizard;
     callback create_duck_type;
-    callback select_ingested_type1;
-    callback select_ingested_type2;
-    callback select_ingested_type3;
-    callback select_ingested_type4;
+    // One callback parameterised by the clicked type name (was 4 fixed ones).
+    callback ingested_type_clicked(string);
+    // Pre-fill fields/services/enums from the selected ingested type.
+    callback prefill_from_ingested(string);
 
     x: 0px;
     y: 0px;
@@ -285,7 +388,7 @@ component DuckTypeWizard inherits Rectangle {
         Text {
             x: 20px;
             y: 20px;
-            text: "Create Duck-Type (Step " + (current_step + 1) + " of 4)";
+            text: "Create Duck-Type (Step " + (current_step + 1) + " of 5)";
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 18px;
             font-weight: 700;
@@ -321,37 +424,30 @@ component DuckTypeWizard inherits Rectangle {
                 border-radius: 4px;
                 clip: true;
 
-                Rectangle {
-                    x: 5px; y: 5px; width: 450px; height: 28px;
-                    background: selected_ingested_type == ingested_type1 && ingested_type1 != "" ? #1976d2 : transparent;
-                    border-radius: 4px;
-                    visible: ingested_type1 != "";
-                    Text { x: 10px; y: 6px; text: ingested_type1; font-family: "Atkinson Hyperlegible Mono"; color: selected_ingested_type == ingested_type1 ? white : black; font-size: 13px; }
-                    TouchArea { clicked => { select_ingested_type1(); } }
-                }
-                Rectangle {
-                    x: 5px; y: 35px; width: 450px; height: 28px;
-                    background: selected_ingested_type == ingested_type2 && ingested_type2 != "" ? #1976d2 : transparent;
-                    border-radius: 4px;
-                    visible: ingested_type2 != "";
-                    Text { x: 10px; y: 6px; text: ingested_type2; font-family: "Atkinson Hyperlegible Mono"; color: selected_ingested_type == ingested_type2 ? white : black; font-size: 13px; }
-                    TouchArea { clicked => { select_ingested_type2(); } }
-                }
-                Rectangle {
-                    x: 5px; y: 65px; width: 450px; height: 28px;
-                    background: selected_ingested_type == ingested_type3 && ingested_type3 != "" ? #1976d2 : transparent;
-                    border-radius: 4px;
-                    visible: ingested_type3 != "";
-                    Text { x: 10px; y: 6px; text: ingested_type3; font-family: "Atkinson Hyperlegible Mono"; color: selected_ingested_type == ingested_type3 ? white : black; font-size: 13px; }
-                    TouchArea { clicked => { select_ingested_type3(); } }
-                }
-                Rectangle {
-                    x: 5px; y: 95px; width: 450px; height: 28px;
-                    background: selected_ingested_type == ingested_type4 && ingested_type4 != "" ? #1976d2 : transparent;
-                    border-radius: 4px;
-                    visible: ingested_type4 != "";
-                    Text { x: 10px; y: 6px; text: ingested_type4; font-family: "Atkinson Hyperlegible Mono"; color: selected_ingested_type == ingested_type4 ? white : black; font-size: 13px; }
-                    TouchArea { clicked => { select_ingested_type4(); } }
+                // Dynamic list: one row per ingested type, no fixed cap.
+                VerticalLayout {
+                    x: 5px;
+                    y: 5px;
+                    width: 450px;
+                    height: 110px;
+                    padding: 0px;
+                    spacing: 2px;
+                    alignment: start;
+
+                    for tname[index] in ingested_types : Rectangle {
+                        height: 28px;
+                        background: selected_ingested_type == tname && tname != "" ? #1976d2 : transparent;
+                        border-radius: 4px;
+                        Text {
+                            x: 10px;
+                            y: 6px;
+                            text: tname;
+                            font-family: "Atkinson Hyperlegible Mono";
+                            color: selected_ingested_type == tname ? white : black;
+                            font-size: 13px;
+                        }
+                        TouchArea { clicked => { ingested_type_clicked(tname); } }
+                    }
                 }
             }
 
@@ -507,9 +603,72 @@ component DuckTypeWizard inherits Rectangle {
             }
         }
 
-        // Step 4: Instantiation Name Input
+        // Step 3: Enumerations Input (own step; David's bound: variant names only)
         Rectangle {
             visible: current_step == 3;
+            x: 20px;
+            y: 60px;
+            width: 460px;
+            height: 280px;
+
+            Text {
+                x: 0px;
+                y: 0px;
+                width: 460px;
+                text: "Enter enumerations (groups separated by ';'):";
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 14px;
+                font-weight: 400;
+                color: #424242;
+            }
+
+            Text {
+                x: 0px;
+                y: 25px;
+                width: 460px;
+                text: "Example: Status: Idle, Active; Mode: Fast, Slow";
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: #757575;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: 55px;
+                width: 460px;
+                height: 100px;
+                background: white;
+                border-width: 1px;
+                border-color: #1976d2;
+                border-radius: 4px;
+
+                TextInput {
+                    x: 10px;
+                    y: 10px;
+                    width: 440px;
+                    height: 80px;
+                    text <=> enums_input;
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 14px;
+                }
+            }
+
+            Text {
+                x: 0px;
+                y: 165px;
+                text: "Leave empty if this type has no enumerations.";
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: #757575;
+            }
+        }
+
+        // Step 4: Instantiation Name Input
+        Rectangle {
+            visible: current_step == 4;
             x: 20px;
             y: 60px;
             width: 460px;
@@ -596,9 +755,9 @@ component DuckTypeWizard inherits Rectangle {
         Button {
             x: 380px;
             y: 350px;
-            text: current_step < 3 ? "Next" : "Create";
+            text: current_step < 4 ? "Next" : "Create";
             clicked => { 
-                if current_step < 3 {
+                if current_step < 4 {
                     next_step();
                 } else {
                     create_duck_type();
@@ -621,10 +780,9 @@ export component MainWindow inherits Window {
     callback add_object;
     callback start_association;
     callback add_message;
-    callback type1_clicked;
-    callback type2_clicked;
-    callback type3_clicked;
-    callback type4_clicked;
+    // Dynamic type selection: one callback per name (was type1..4_clicked).
+    callback ingested_type_selected(string);
+    callback prefill_ingested(string);
     callback dialog_confirmed;
     callback dialog_cancelled;
     callback layout_objects;
@@ -658,12 +816,15 @@ export component MainWindow inherits Window {
     in-out property <string> dialog_type_input: "";
     in-out property <string> dialog_fields_input: "";
     in-out property <string> dialog_services_input: "";
+    in-out property <string> dialog_enums_input: "";
     in-out property <string> dialog_instantiation_name: "";
-    in-out property <int> ingested_types_count: 0;
-    in-out property <string> type_selector_type1: "";
-    in-out property <string> type_selector_type2: "";
-    in-out property <string> type_selector_type3: "";
-    in-out property <string> type_selector_type4: "";
+    // Dynamic list of ingested type names (was type_selector_type1..4).
+    in-out property <[string]> ingested_type_names: [];
+    // Canvas models: one entry per object / association / message.
+    // ForEach below renders all of them, so no item is ever dropped.
+    in-out property <[CanvasObject]> canvas_objects: [];
+    in-out property <[CanvasAssoc]> canvas_assocs: [];
+    in-out property <[CanvasMsg]> canvas_msgs: [];
     in-out property <string> project_name: "";
     in-out property <string> selected_obj_id: "";
     in-out property <string> selected_obj_name: "";
@@ -709,38 +870,43 @@ export component MainWindow inherits Window {
         Rectangle {
             x: -scroll_x; y: -scroll_y; width: 2000px; height: 2000px; background: #fafafa;
 
-            AssociationLine { assoc_id: "a1"; assoc_x: assoc1_x; assoc_y: assoc1_y; assoc_len: assoc1_len; assoc_angle: assoc1_angle; visible_assoc: assoc1_visible; selection_state: assoc1_selection_state; association_line_clicked => { association_line_clicked(assoc1_id); } }
-            AssociationLine { assoc_id: "a2"; assoc_x: assoc2_x; assoc_y: assoc2_y; assoc_len: assoc2_len; assoc_angle: assoc2_angle; visible_assoc: assoc2_visible; }
-            AssociationLine { assoc_id: "a3"; assoc_x: assoc3_x; assoc_y: assoc3_y; assoc_len: assoc3_len; assoc_angle: assoc3_angle; visible_assoc: assoc3_visible; }
-            AssociationLine { assoc_id: "a4"; assoc_x: assoc4_x; assoc_y: assoc4_y; assoc_len: assoc4_len; assoc_angle: assoc4_angle; visible_assoc: assoc4_visible; }
-            AssociationLine { assoc_id: "a5"; assoc_x: assoc5_x; assoc_y: assoc5_y; assoc_len: assoc5_len; assoc_angle: assoc5_angle; visible_assoc: assoc5_visible; }
+            // All objects, associations and messages render via ForEach over
+            // the shared models. Z-order preserved: assocs behind objects,
+            // messages on top.
+            for a[index] in canvas_assocs : AssociationLine {
+                assoc_id: a.id;
+                assoc_x: a.x * 1px;
+                assoc_y: a.y * 1px;
+                assoc_len: a.len * 1px;
+                assoc_angle: a.angle * 1deg;
+                visible_assoc: true;
+                selection_state: a.sel_state;
+                association_line_clicked => { association_line_clicked(a.id); }
+            }
 
-            ObjectRect { obj_id: obj1_id; obj_name: obj1_name; obj_x: obj1_center_x; obj_y: obj1_center_y; visible_obj: obj1_visible; is_selected: obj1_selected; }
-            ObjectRect { obj_id: obj2_id; obj_name: obj2_name; obj_x: obj2_center_x; obj_y: obj2_center_y; visible_obj: obj2_visible; is_selected: obj2_selected; }
-            ObjectRect { obj_id: obj3_id; obj_name: obj3_name; obj_x: obj3_center_x; obj_y: obj3_center_y; visible_obj: obj3_visible; is_selected: obj3_selected; }
-            ObjectRect { obj_id: obj4_id; obj_name: obj4_name; obj_x: obj4_center_x; obj_y: obj4_center_y; visible_obj: obj4_visible; is_selected: obj4_selected; }
-            ObjectRect { obj_id: obj5_id; obj_name: obj5_name; obj_x: obj5_center_x; obj_y: obj5_center_y; visible_obj: obj5_visible; is_selected: obj5_selected; }
-            ObjectRect { obj_id: obj6_id; obj_name: obj6_name; obj_x: obj6_center_x; obj_y: obj6_center_y; visible_obj: obj6_visible; is_selected: obj6_selected; }
-            ObjectRect { obj_id: obj7_id; obj_name: obj7_name; obj_x: obj7_center_x; obj_y: obj7_center_y; visible_obj: obj7_visible; is_selected: obj7_selected; }
-            ObjectRect { obj_id: obj8_id; obj_name: obj8_name; obj_x: obj8_center_x; obj_y: obj8_center_y; visible_obj: obj8_visible; is_selected: obj8_selected; }
-            ObjectRect { obj_id: obj9_id; obj_name: obj9_name; obj_x: obj9_center_x; obj_y: obj9_center_y; visible_obj: obj9_visible; is_selected: obj9_selected; }
-            ObjectRect { obj_id: obj10_id; obj_name: obj10_name; obj_x: obj10_center_x; obj_y: obj10_center_y; visible_obj: obj10_visible; is_selected: obj10_selected; }
+            for o[index] in canvas_objects : ObjectRect {
+                obj_id: o.id;
+                obj_name: o.name;
+                obj_x: o.x * 1px;
+                obj_y: o.y * 1px;
+                obj_w: o.w * 1px;
+                obj_h: o.h * 1px;
+                visible_obj: true;
+                is_selected: o.selected;
+                attrs_text: o.attrs_text;
+                svc_text: o.svc_text;
+                enum_text: o.enum_text;
+                obj_clicked => { object_clicked(o.id); }
+            }
 
-            MessageLabel { msg_seq: msg1_seq; msg_service: msg1_svc; msg_x: msg1_x; msg_y: msg1_y; msg_angle: msg1_angle; visible_msg: msg1_vis; }
-            MessageLabel { msg_seq: msg2_seq; msg_service: msg2_svc; msg_x: msg2_x; msg_y: msg2_y; msg_angle: msg2_angle; visible_msg: msg2_vis; }
-            MessageLabel { msg_seq: msg3_seq; msg_service: msg3_svc; msg_x: msg3_x; msg_y: msg3_y; msg_angle: msg3_angle; visible_msg: msg3_vis; }
-            MessageLabel { msg_seq: msg4_seq; msg_service: msg4_svc; msg_x: msg4_x; msg_y: msg4_y; msg_angle: msg4_angle; visible_msg: msg4_vis; }
-            MessageLabel { msg_seq: msg5_seq; msg_service: msg5_svc; msg_x: msg5_x; msg_y: msg5_y; msg_angle: msg5_angle; visible_msg: msg5_vis; }
-            MessageLabel { msg_seq: msg6_seq; msg_service: msg6_svc; msg_x: msg6_x; msg_y: msg6_y; msg_angle: msg6_angle; visible_msg: msg6_vis; }
-            MessageLabel { msg_seq: msg7_seq; msg_service: msg7_svc; msg_x: msg7_x; msg_y: msg7_y; msg_angle: msg7_angle; visible_msg: msg7_vis; }
-            MessageLabel { msg_seq: msg8_seq; msg_service: msg8_svc; msg_x: msg8_x; msg_y: msg8_y; msg_angle: msg8_angle; visible_msg: msg8_vis; }
-            MessageLabel { msg_seq: msg9_seq; msg_service: msg9_svc; msg_x: msg9_x; msg_y: msg9_y; msg_angle: msg9_angle; visible_msg: msg9_vis; }
-
-            YellowDebugRect { yd_x: assoc1_top_label_x; yd_y: assoc1_top_label_y; yd_angle: assoc1_angle; yd_text: assoc1_angle / 1deg + " deg"; yd_visible: assoc1_visible; }
-            YellowDebugRect { yd_x: assoc2_top_label_x; yd_y: assoc2_top_label_y; yd_angle: assoc2_angle; yd_text: assoc2_angle / 1deg + " deg"; yd_visible: assoc2_visible; }
-            YellowDebugRect { yd_x: assoc3_top_label_x; yd_y: assoc3_top_label_y; yd_angle: assoc3_angle; yd_text: assoc3_angle / 1deg + " deg"; yd_visible: assoc3_visible; }
-            YellowDebugRect { yd_x: assoc4_top_label_x; yd_y: assoc4_top_label_y; yd_angle: assoc4_angle; yd_text: assoc4_angle / 1deg + " deg"; yd_visible: assoc4_visible; }
-            YellowDebugRect { yd_x: assoc5_top_label_x; yd_y: assoc5_top_label_y; yd_angle: assoc5_angle; yd_text: assoc5_angle / 1deg + " deg"; yd_visible: assoc5_visible; }
+            for m[index] in canvas_msgs : MessageLabel {
+                msg_seq: m.seq;
+                msg_service: m.svc;
+                msg_x: m.x * 1px;
+                msg_y: m.y * 1px;
+                msg_angle: m.angle * 1deg;
+                visible_msg: true;
+            }
         }
     }
 
@@ -755,59 +921,29 @@ export component MainWindow inherits Window {
         Text { x: 15px; y: 50px; text: "Selected: " + (selected_id != "" ? selected_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
         Text { x: 15px; y: 85px; text: "Type: " + selected_type; font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
         Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: #e0e0e0; }
-        Text { x: 15px; y: 140px; text: "Note: Yellow boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
+        Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
     }
 
     DuckTypeWizard {
         visible_wizard: show_type_dialog;
         current_step <=> dialog_current_step;
         type_input <=> dialog_type_input;
-        has_ingested_types: ingested_types_count > 0;
-        ingested_type1: type_selector_type1;
-        ingested_type2: type_selector_type2;
-        ingested_type3: type_selector_type3;
-        ingested_type4: type_selector_type4;
+        has_ingested_types: ingested_type_names.length > 0;
+        ingested_types <=> ingested_type_names;
         selected_ingested_type <=> dialog_selected_type;
         fields_input <=> dialog_fields_input;
         services_input <=> dialog_services_input;
+        enums_input <=> dialog_enums_input;
         instantiation_name_input <=> dialog_instantiation_name;
 
         previous_step => { wizard_previous_step(); }
         next_step => { wizard_next_step(); }
         cancel_wizard => { dialog_cancelled(); }
         create_duck_type => { dialog_confirmed(); }
-        select_ingested_type1 => { type1_clicked(); }
-        select_ingested_type2 => { type2_clicked(); }
-        select_ingested_type3 => { type3_clicked(); }
-        select_ingested_type4 => { type4_clicked(); }
+        ingested_type_clicked(name) => { ingested_type_selected(name); prefill_ingested(name); }
+        prefill_from_ingested(name) => { prefill_ingested(name); }
     }
 
     property <string> dialog_internal_type: "";
 
-    in-out property <string> obj1_id: ""; in-out property <string> obj1_name: ""; in-out property <string> obj1_type: ""; in-out property <length> obj1_center_x: 0px; in-out property <length> obj1_center_y: 0px; in-out property <bool> obj1_visible: false; in-out property <bool> obj1_selected: false; in-out property <int> obj1_selection_state: 0;
-    in-out property <string> obj2_id: ""; in-out property <string> obj2_name: ""; in-out property <string> obj2_type: ""; in-out property <length> obj2_center_x: 0px; in-out property <length> obj2_center_y: 0px; in-out property <bool> obj2_visible: false; in-out property <bool> obj2_selected: false;
-    in-out property <string> obj3_id: ""; in-out property <string> obj3_name: ""; in-out property <string> obj3_type: ""; in-out property <length> obj3_center_x: 0px; in-out property <length> obj3_center_y: 0px; in-out property <bool> obj3_visible: false; in-out property <bool> obj3_selected: false;
-    in-out property <string> obj4_id: ""; in-out property <string> obj4_name: ""; in-out property <string> obj4_type: ""; in-out property <length> obj4_center_x: 0px; in-out property <length> obj4_center_y: 0px; in-out property <bool> obj4_visible: false; in-out property <bool> obj4_selected: false;
-    in-out property <string> obj5_id: ""; in-out property <string> obj5_name: ""; in-out property <string> obj5_type: ""; in-out property <length> obj5_center_x: 0px; in-out property <length> obj5_center_y: 0px; in-out property <bool> obj5_visible: false; in-out property <bool> obj5_selected: false;
-    in-out property <string> obj6_id: ""; in-out property <string> obj6_name: ""; in-out property <string> obj6_type: ""; in-out property <length> obj6_center_x: 0px; in-out property <length> obj6_center_y: 0px; in-out property <bool> obj6_visible: false; in-out property <bool> obj6_selected: false;
-    in-out property <string> obj7_id: ""; in-out property <string> obj7_name: ""; in-out property <string> obj7_type: ""; in-out property <length> obj7_center_x: 0px; in-out property <length> obj7_center_y: 0px; in-out property <bool> obj7_visible: false; in-out property <bool> obj7_selected: false;
-    in-out property <string> obj8_id: ""; in-out property <string> obj8_name: ""; in-out property <string> obj8_type: ""; in-out property <length> obj8_center_x: 0px; in-out property <length> obj8_center_y: 0px; in-out property <bool> obj8_visible: false; in-out property <bool> obj8_selected: false;
-    in-out property <string> obj9_id: ""; in-out property <string> obj9_name: ""; in-out property <string> obj9_type: ""; in-out property <length> obj9_center_x: 0px; in-out property <length> obj9_center_y: 0px; in-out property <bool> obj9_visible: false; in-out property <bool> obj9_selected: false;
-    in-out property <string> obj10_id: ""; in-out property <string> obj10_name: ""; in-out property <string> obj10_type: ""; in-out property <length> obj10_center_x: 0px; in-out property <length> obj10_center_y: 0px; in-out property <bool> obj10_visible: false; in-out property <bool> obj10_selected: false;
-
-    in-out property <string> assoc1_id: ""; in-out property <length> assoc1_x: 0px; in-out property <length> assoc1_y: 0px; in-out property <length> assoc1_len: 0px; in-out property <angle> assoc1_angle: 0deg; in-out property <bool> assoc1_visible: false; in-out property <int> assoc1_selection_state: 0; in-out property <length> assoc1_top_label_x: 0px; in-out property <length> assoc1_top_label_y: 0px;
-    in-out property <length> assoc2_x: 0px; in-out property <length> assoc2_y: 0px; in-out property <length> assoc2_len: 0px; in-out property <angle> assoc2_angle: 0deg; in-out property <bool> assoc2_visible: false; in-out property <length> assoc2_top_label_x: 0px; in-out property <length> assoc2_top_label_y: 0px;
-    in-out property <length> assoc3_x: 0px; in-out property <length> assoc3_y: 0px; in-out property <length> assoc3_len: 0px; in-out property <angle> assoc3_angle: 0deg; in-out property <bool> assoc3_visible: false; in-out property <length> assoc3_top_label_x: 0px; in-out property <length> assoc3_top_label_y: 0px;
-    in-out property <length> assoc4_x: 0px; in-out property <length> assoc4_y: 0px; in-out property <length> assoc4_len: 0px; in-out property <angle> assoc4_angle: 0deg; in-out property <bool> assoc4_visible: false; in-out property <length> assoc4_top_label_x: 0px; in-out property <length> assoc4_top_label_y: 0px;
-    in-out property <length> assoc5_x: 0px; in-out property <length> assoc5_y: 0px; in-out property <length> assoc5_len: 0px; in-out property <angle> assoc5_angle: 0deg; in-out property <bool> assoc5_visible: false; in-out property <length> assoc5_top_label_x: 0px; in-out property <length> assoc5_top_label_y: 0px;
-
-    in-out property <string> msg1_seq: ""; in-out property <string> msg1_svc: ""; in-out property <length> msg1_x: 0px; in-out property <length> msg1_y: 0px; in-out property <angle> msg1_angle: 0deg; in-out property <bool> msg1_vis: false;
-    in-out property <string> msg2_seq: ""; in-out property <string> msg2_svc: ""; in-out property <length> msg2_x: 0px; in-out property <length> msg2_y: 0px; in-out property <angle> msg2_angle: 0deg; in-out property <bool> msg2_vis: false;
-    in-out property <string> msg3_seq: ""; in-out property <string> msg3_svc: ""; in-out property <length> msg3_x: 0px; in-out property <length> msg3_y: 0px; in-out property <angle> msg3_angle: 0deg; in-out property <bool> msg3_vis: false;
-    in-out property <string> msg4_seq: ""; in-out property <string> msg4_svc: ""; in-out property <length> msg4_x: 0px; in-out property <length> msg4_y: 0px; in-out property <angle> msg4_angle: 0deg; in-out property <bool> msg4_vis: false;
-    in-out property <string> msg5_seq: ""; in-out property <string> msg5_svc: ""; in-out property <length> msg5_x: 0px; in-out property <length> msg5_y: 0px; in-out property <angle> msg5_angle: 0deg; in-out property <bool> msg5_vis: false;
-    in-out property <string> msg6_seq: ""; in-out property <string> msg6_svc: ""; in-out property <length> msg6_x: 0px; in-out property <length> msg6_y: 0px; in-out property <angle> msg6_angle: 0deg; in-out property <bool> msg6_vis: false;
-    in-out property <string> msg7_seq: ""; in-out property <string> msg7_svc: ""; in-out property <length> msg7_x: 0px; in-out property <length> msg7_y: 0px; in-out property <angle> msg7_angle: 0deg; in-out property <bool> msg7_vis: false;
-    in-out property <string> msg8_seq: ""; in-out property <string> msg8_svc: ""; in-out property <length> msg8_x: 0px; in-out property <length> msg8_y: 0px; in-out property <angle> msg8_angle: 0deg; in-out property <bool> msg8_vis: false;
-    in-out property <string> msg9_seq: ""; in-out property <string> msg9_svc: ""; in-out property <length> msg9_x: 0px; in-out property <length> msg9_y: 0px; in-out property <angle> msg9_angle: 0deg; in-out property <bool> msg9_vis: false;
 }

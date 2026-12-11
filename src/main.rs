@@ -3,7 +3,8 @@
 
 slint::include_modules!();
 
-use rs_dma_lib::{RucdProject, ObjectInstantiation, Association, Message, RustType, rust_parser::ingest_rust_sources, io::{save_project, load_project}};
+use rs_dma_lib::{RucdProject, ObjectInstantiation, Association, Message, RustType, RustField, RustService, RustEnum, rust_parser::ingest_rust_sources, io::{save_project, load_project}};
+use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -222,15 +223,14 @@ fn main() {
             *types4.borrow_mut() = types;
             *sel4.borrow_mut() = None;
             
-            // Update UI with first few type names
+            // Update UI with ALL ingested type names (was fixed 4 slots).
             let types_borrow = types4.borrow();
-            let preview: String = types_borrow.iter().take(5)
-                .map(|t| t.name.clone())
-                .collect::<Vec<_>>()
-                .join(", ");
-            
-            win4.set_ingested_types_count(types_borrow.len() as i32);
-            println!("rust-side: Types available: {}{}", preview, if types_borrow.len() > 5 { "..." } else { "" });
+            let names: Vec<SharedString> = types_borrow.iter()
+                .map(|t| t.name.clone().into())
+                .collect();
+
+            win4.set_ingested_type_names(ModelRc::new(VecModel::from_slice(&names)));
+            println!("rust-side: Types available: {}", names.len());
         }
     });
 
@@ -240,27 +240,54 @@ fn main() {
     main_window.on_add_object(move || {
 	let types_borrow = types_add.borrow();
 	
-	let type1 = types_borrow.get(0).map(|t| t.name.as_str()).unwrap_or("");
-	let type2 = types_borrow.get(1).map(|t| t.name.as_str()).unwrap_or("");
-	let type3 = types_borrow.get(2).map(|t| t.name.as_str()).unwrap_or("");
-	let type4 = types_borrow.get(3).map(|t| t.name.as_str()).unwrap_or("");
+	let names: Vec<SharedString> = types_borrow.iter()
+	    .map(|t| t.name.clone().into())
+	    .collect();
 
 	// Reset wizard state to Step 1
-	win_add.set_dialog_selected_type(if type1.is_empty() { "".into() } else { type1.into() });
+	win_add.set_dialog_selected_type("".into());
 	win_add.set_dialog_type_input("".into());
 	win_add.set_dialog_fields_input("".into());
 	win_add.set_dialog_services_input("".into());
+	win_add.set_dialog_enums_input("".into());
 	win_add.set_dialog_instantiation_name("".into());
 	win_add.set_dialog_current_step(0);
 	
-	win_add.set_ingested_types_count(types_borrow.len() as i32);
-	win_add.set_type_selector_type1(type1.into());
-	win_add.set_type_selector_type2(type2.into());
-	win_add.set_type_selector_type3(type3.into());
-	win_add.set_type_selector_type4(type4.into());
+	win_add.set_ingested_type_names(ModelRc::new(VecModel::from_slice(&names)));
 	
 	win_add.set_show_type_dialog(true);
-	println!("rust-side: → Duck-Type wizard opened ({} ingested types available)", types_borrow.len());
+	println!("rust-side: → Duck-Type wizard opened ({} ingested types available)", names.len());
+    });
+
+    // === TYPE SELECTION (dynamic: one handler for any ingested type) ===
+    let win_sel = main_window.clone_strong();
+    let types_sel = ingested_types.clone();
+    main_window.on_ingested_type_selected(move |name| {
+	win_sel.set_dialog_selected_type(name);
+    });
+
+    // Pre-fill fields/services/enums from the selected ingested type.
+    let win_pre = main_window.clone_strong();
+    let types_pre = ingested_types.clone();
+    main_window.on_prefill_ingested(move |name| {
+	let borrowed = types_pre.borrow();
+	if let Some(t) = borrowed.iter().find(|t| t.name == name.as_str()) {
+	    let fields_str = t.fields.iter()
+		.map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
+		.collect::<Vec<_>>()
+		.join(", ");
+	    let services_str = t.services.iter()
+		.map(|s| s.name.clone())
+		.collect::<Vec<_>>()
+		.join(", ");
+	    let enums_str = t.enums.iter()
+		.map(|e| format!("{}: {}", e.name, e.variants.join(", ")))
+		.collect::<Vec<_>>()
+		.join("; ");
+	    win_pre.set_dialog_fields_input(fields_str.into());
+	    win_pre.set_dialog_services_input(services_str.into());
+	    win_pre.set_dialog_enums_input(enums_str.into());
+	}
     });
 
     // === WIZARD NAVIGATION ===
@@ -275,41 +302,8 @@ fn main() {
     let win_next = main_window.clone_strong();
     main_window.on_wizard_next_step(move || {
 	let current = win_next.get_dialog_current_step();
-	if current < 3 {
+	if current < 4 {
             win_next.set_dialog_current_step(current + 1);
-	}
-    });
-
-    // === TYPE SELECTION (from ingested list) ===
-    let win_t1 = main_window.clone_strong();
-    let types_t1 = ingested_types.clone();
-    main_window.on_type1_clicked(move || {
-	if let Some(t) = types_t1.borrow().get(0) {
-            win_t1.set_dialog_selected_type(t.name.clone().into());
-	}
-    });
-
-    let win_t2 = main_window.clone_strong();
-    let types_t2 = ingested_types.clone();
-    main_window.on_type2_clicked(move || {
-	if let Some(t) = types_t2.borrow().get(1) {
-            win_t2.set_dialog_selected_type(t.name.clone().into());
-	}
-    });
-
-    let win_t3 = main_window.clone_strong();
-    let types_t3 = ingested_types.clone();
-    main_window.on_type3_clicked(move || {
-	if let Some(t) = types_t3.borrow().get(2) {
-            win_t3.set_dialog_selected_type(t.name.clone().into());
-	}
-    });
-
-    let win_t4 = main_window.clone_strong();
-    let types_t4 = ingested_types.clone();
-    main_window.on_type4_clicked(move || {
-	if let Some(t) = types_t4.borrow().get(3) {
-            win_t4.set_dialog_selected_type(t.name.clone().into());
 	}
     });
 
@@ -321,6 +315,7 @@ fn main() {
 	win_cancel.set_dialog_type_input("".into());
 	win_cancel.set_dialog_fields_input("".into());
 	win_cancel.set_dialog_services_input("".into());
+	win_cancel.set_dialog_enums_input("".into());
 	win_cancel.set_dialog_instantiation_name("".into());
 	win_cancel.set_dialog_selected_type("".into());
 	println!("rust-side: ✗ Duck-Type wizard cancelled");
@@ -331,19 +326,21 @@ fn main() {
     let proj_confirm = project.clone();
     let hist_confirm = history.clone();
     let sel_confirm = selected_obj_id.clone();
+    let types_ingest_for_confirm = ingested_types.clone();
 
     main_window.on_dialog_confirmed(move || {
 	let selected_type = win_confirm.get_dialog_selected_type().to_string();
 	let custom_type = win_confirm.get_dialog_type_input().to_string();
 	let fields_str = win_confirm.get_dialog_fields_input().to_string();
 	let services_str = win_confirm.get_dialog_services_input().to_string();
+	let enums_str = win_confirm.get_dialog_enums_input().to_string();
 	let inst_name = win_confirm.get_dialog_instantiation_name().to_string();
 
 	// Use custom type if provided, otherwise use selected ingested type
 	let final_type_name = if !custom_type.trim().is_empty() {
             custom_type.trim().to_string()
 	} else if !selected_type.is_empty() {
-            selected_type
+            selected_type.clone()
 	} else {
             println!("rust-side: ⚠ No type selected or entered");
             return;
@@ -354,18 +351,63 @@ fn main() {
             return;
 	}
 
-	// Parse comma-separated fields and services
-	let fields: Vec<String> = fields_str
+	// Parse comma-separated fields ("name" or "name: ty")
+	let fields: Vec<RustField> = fields_str
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .map(|s| {
+	        let mut parts = s.splitn(2, ':');
+	        let name = parts.next().unwrap_or("").trim().to_string();
+	        let ty = parts.next().map(|t| t.trim().to_string()).unwrap_or_default();
+	        RustField { name, ty }
+            })
+            .filter(|f| !f.name.is_empty())
             .collect();
 
-	let services: Vec<String> = services_str
+	let services: Vec<RustService> = services_str
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .map(RustService::named)
             .collect();
+
+	// Parse enums: groups separated by ';', each "Name: V1, V2".
+	// David's bound: variant names only, no discriminants.
+	let enums: Vec<RustEnum> = enums_str
+            .split(';')
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .filter_map(|g| {
+	        let mut parts = g.splitn(2, ':');
+	        let name = parts.next()?.trim().to_string();
+	        let variants = parts.next()
+	            .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+	            .unwrap_or_default();
+	        if name.is_empty() { return None; }
+	        Some(RustEnum { name, variants })
+            })
+            .collect();
+
+	// Merge with any enums seeded from the ingested type (prefill path puts
+	// them into enums_str already, so this is just the wizard-input path).
+	let seeded: Vec<RustEnum> = {
+	    let borrowed = types_ingest_for_confirm.borrow();
+	    if selected_type.is_empty() {
+	        Vec::new()
+	    } else {
+	        borrowed.iter()
+	            .find(|t| t.name == selected_type)
+	            .map(|t| t.enums.clone())
+	            .unwrap_or_default()
+	    }
+	};
+	let mut merged = seeded;
+	for e in enums {
+	    if !merged.iter().any(|m| m.name == e.name) {
+	        merged.push(e);
+	    }
+	}
 
 	let display_name = format!("{}: {}", inst_name.trim(), final_type_name);
 
@@ -381,6 +423,7 @@ fn main() {
             instantiation_name: inst_name.trim().to_string(),
             fields,
             services,
+            enums: merged,
             is_trait: false,
             x: 100.0 + (col * 200.0),
             y: 100.0 + (row * 150.0),
@@ -404,6 +447,7 @@ fn main() {
 	win_confirm.set_dialog_type_input("".into());
 	win_confirm.set_dialog_fields_input("".into());
 	win_confirm.set_dialog_services_input("".into());
+	win_confirm.set_dialog_enums_input("".into());
 	win_confirm.set_dialog_instantiation_name("".into());
 	win_confirm.set_dialog_selected_type("".into());
 
@@ -519,7 +563,7 @@ fn main() {
             if let Some(obj) = proj_borrow.objects.iter().find(|o| o.id == target_id) {
                 let types = msg_ingested.borrow();
                 types.iter().find(|t| t.name == obj.type_name)
-                    .and_then(|t| t.methods.first().cloned())
+                    .and_then(|t| t.services.first().map(|s| s.name.clone()))
                     .unwrap_or_else(|| "process_request".to_string())
             } else {
                 "service_call".to_string()
@@ -579,7 +623,7 @@ fn main() {
             if let Some(obj) = proj_borrow.objects.iter().find(|o| o.id == target_id) {
                 let types = msg_ingested2.borrow();
                 types.iter().find(|t| t.name == obj.type_name)
-                    .and_then(|t| t.methods.first().cloned())
+                    .and_then(|t| t.services.first().map(|s| s.name.clone()))
                     .unwrap_or_else(|| "process_request".to_string())
             } else {
                 "service_call".to_string()
@@ -628,6 +672,7 @@ fn main() {
 	    instantiation_name: "A".into(),
 	    fields: vec![],
 	    services: vec![],
+	    enums: vec![],
             is_trait: false,
             x: 300.0,
             y: 100.0,
@@ -641,6 +686,7 @@ fn main() {
 	    instantiation_name: "B".into(),
 	    fields: vec![],
 	    services: vec![],
+	    enums: vec![],
             is_trait: false,
             x: 100.0,
             y: 400.0,
@@ -654,6 +700,7 @@ fn main() {
 	    instantiation_name: "C".into(),
 	    fields: vec![],
 	    services: vec![],
+	    enums: vec![],
             is_trait: false,
             x: 500.0,
             y: 400.0,
@@ -706,132 +753,106 @@ fn main() {
     main_window.run().expect("Event loop error");
 }
 
+/// Builds the three canvas models and pushes them to the window in one go.
+/// The fixed-slot version capped at 10 objects / 5 associations / 9 messages
+/// and silently dropped the rest; this renders every item in the project.
 fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>) {
-    // Clear all first
-    clear_ui(window);
-    
-    // Render objects
-    for (i, obj) in proj.objects.iter().take(10).enumerate() {
-        let is_selected = Some(obj.id.as_str()) == selected_id;
-        let top_left_x = obj.x;
-        let top_left_y = obj.y;
+    // --- Objects (with type compartments) ---
+    let objects: Vec<CanvasObject> = proj.objects.iter().map(|obj| {
+        let attrs_text = obj.fields.iter()
+            .map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let svc_text = obj.services.iter()
+            .map(|s| s.name.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let enum_text = obj.enums.iter()
+            .map(|e| format!("{} {{ {} }}", e.name, e.variants.join(", ")))
+            .collect::<Vec<_>>()
+            .join("\n");
 
-        match i {
-            0 => { window.set_obj1_id(obj.id.clone().into()); window.set_obj1_name(obj.name.clone().into()); window.set_obj1_type(obj.type_name.clone().into()); window.set_obj1_center_x(top_left_x as f32); window.set_obj1_center_y(top_left_y as f32); window.set_obj1_visible(true); window.set_obj1_selected(is_selected); }
-            1 => { window.set_obj2_id(obj.id.clone().into()); window.set_obj2_name(obj.name.clone().into()); window.set_obj2_type(obj.type_name.clone().into()); window.set_obj2_center_x(top_left_x as f32); window.set_obj2_center_y(top_left_y as f32); window.set_obj2_visible(true); window.set_obj2_selected(is_selected); }
-            2 => { window.set_obj3_id(obj.id.clone().into()); window.set_obj3_name(obj.name.clone().into()); window.set_obj3_type(obj.type_name.clone().into()); window.set_obj3_center_x(top_left_x as f32); window.set_obj3_center_y(top_left_y as f32); window.set_obj3_visible(true); window.set_obj3_selected(is_selected); }
-            3 => { window.set_obj4_id(obj.id.clone().into()); window.set_obj4_name(obj.name.clone().into()); window.set_obj4_type(obj.type_name.clone().into()); window.set_obj4_center_x(top_left_x as f32); window.set_obj4_center_y(top_left_y as f32); window.set_obj4_visible(true); window.set_obj4_selected(is_selected); }
-            4 => { window.set_obj5_id(obj.id.clone().into()); window.set_obj5_name(obj.name.clone().into()); window.set_obj5_type(obj.type_name.clone().into()); window.set_obj5_center_x(top_left_x as f32); window.set_obj5_center_y(top_left_y as f32); window.set_obj5_visible(true); window.set_obj5_selected(is_selected); }
-            5 => { window.set_obj6_id(obj.id.clone().into()); window.set_obj6_name(obj.name.clone().into()); window.set_obj6_type(obj.type_name.clone().into()); window.set_obj6_center_x(top_left_x as f32); window.set_obj6_center_y(top_left_y as f32); window.set_obj6_visible(true); window.set_obj6_selected(is_selected); }
-            6 => { window.set_obj7_id(obj.id.clone().into()); window.set_obj7_name(obj.name.clone().into()); window.set_obj7_type(obj.type_name.clone().into()); window.set_obj7_center_x(top_left_x as f32); window.set_obj7_center_y(top_left_y as f32); window.set_obj7_visible(true); window.set_obj7_selected(is_selected); }
-            7 => { window.set_obj8_id(obj.id.clone().into()); window.set_obj8_name(obj.name.clone().into()); window.set_obj8_type(obj.type_name.clone().into()); window.set_obj8_center_x(top_left_x as f32); window.set_obj8_center_y(top_left_y as f32); window.set_obj8_visible(true); window.set_obj8_selected(is_selected); }
-            8 => { window.set_obj9_id(obj.id.clone().into()); window.set_obj9_name(obj.name.clone().into()); window.set_obj9_center_x(top_left_x as f32); window.set_obj9_center_y(top_left_y as f32); window.set_obj9_visible(true); window.set_obj9_selected(is_selected); }
-            9 => { window.set_obj10_id(obj.id.clone().into()); window.set_obj10_name(obj.name.clone().into()); window.set_obj10_type(obj.type_name.clone().into()); window.set_obj10_center_x(top_left_x as f32); window.set_obj10_center_y(top_left_y as f32); window.set_obj10_visible(true); window.set_obj10_selected(is_selected); }
-            _ => {}
+        CanvasObject {
+            id: obj.id.clone().into(),
+            name: obj.name.clone().into(),
+            type_name: obj.type_name.clone().into(),
+            x: obj.x as f32,
+            y: obj.y as f32,
+            w: obj.width as f32,
+            h: obj.height as f32,
+            selected: Some(obj.id.as_str()) == selected_id,
+            attrs_text: attrs_text.into(),
+            svc_text: svc_text.into(),
+            enum_text: enum_text.into(),
         }
-    }
+    }).collect();
+    window.set_canvas_objects(ModelRc::new(VecModel::from_slice(&objects)));
 
-    // Render associations (drawn BEFORE objects so they appear behind)
-    for (i, assoc) in proj.associations.iter().take(5).enumerate() {
-	if let Some((src, tgt)) = find_association_endpoints(proj, assoc) {
+    // --- Associations (drawn BEFORE objects so they appear behind) ---
+    let assocs: Vec<CanvasAssoc> = proj.associations.iter()
+        .filter_map(|assoc| {
+            let (src, tgt) = find_association_endpoints(proj, assoc)?;
             let dx = tgt.0 - src.0;
             let dy = tgt.1 - src.1;
             let length = ((dx * dx) + (dy * dy)).sqrt();
             let angle = dy.atan2(dx);
-            let base_angle_deg = angle.to_degrees() as f32;
+            let mid_x = (src.0 + tgt.0) / 2.0;
+            let mid_y = (src.1 + tgt.1) / 2.0;
+
+            Some(CanvasAssoc {
+                id: assoc.id.clone().into(),
+                x: mid_x as f32,
+                y: mid_y as f32,
+                len: length as f32,
+                angle: angle.to_degrees() as f32,
+                sel_state: 0,
+            })
+        }).collect();
+    window.set_canvas_assocs(ModelRc::new(VecModel::from_slice(&assocs)));
+
+    // --- Messages (positioned along their association lines) ---
+    let msgs: Vec<CanvasMsg> = proj.messages.iter()
+        .filter_map(|msg| {
+            let assoc = proj.associations.iter().find(|a| a.id == msg.association_id)?;
+            let (src, tgt) = find_association_endpoints(proj, assoc)?;
+            let dx = tgt.0 - src.0;
+            let dy = tgt.1 - src.1;
+            let length = ((dx * dx) + (dy * dy)).sqrt();
+
+            let is_reversed = msg.source_object_id == assoc.target_id;
+            let base_angle = dy.atan2(dx);
+            let final_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
+
+            let msgs_on_assoc: Vec<_> = proj.messages.iter()
+                .filter(|m| m.association_id == msg.association_id)
+                .collect();
+            let msg_count = msgs_on_assoc.len() as f64;
+            let msg_index = msgs_on_assoc.iter()
+                .position(|m| m.id == msg.id)
+                .unwrap_or(0) as f64;
 
             let mid_x = (src.0 + tgt.0) / 2.0;
             let mid_y = (src.1 + tgt.1) / 2.0;
 
-            let mut top_label_x = mid_x;
-            let mut top_label_y = mid_y;
-            if length > 0.0 {
-		let msgs_on_assoc: Vec<&Message> = proj.messages.iter()
-                    .filter(|m| m.association_id == assoc.id)
-                    .collect();
-		let n = msgs_on_assoc.len();
-		
-		let perp_x = -dy / length;
-		let perp_y = dx / length;
-		
-		let spacing = 18.0;
-		let msg_stack_half_extent = if n > 0 { ((n as f64 - 1.0) / 2.0) * spacing } else { 0.0 };
-		let yellow_offset_mag = msg_stack_half_extent + spacing;
-		
-		// Always place yellow box on the same side as the first message (index 0)
-		// The first message is at: mid + perp * (0 - (n-1)/2) * spacing
-		// which simplifies to: mid - perp * positive_value
-		// So we place the yellow box at: mid - perp * yellow_offset_mag
-		top_label_x = mid_x - perp_x * yellow_offset_mag;
-		top_label_y = mid_y - perp_y * yellow_offset_mag;
-            }
+            let spacing = 18.0;
+            let center_offset = (msg_index - (msg_count - 1.0) / 2.0) * spacing;
+            let msg_x = mid_x + (-dy / length) * center_offset;
+            let msg_y = mid_y + (dx / length) * center_offset;
 
-            match i {
-		0 => { window.set_assoc1_x(mid_x as f32); window.set_assoc1_y(mid_y as f32); window.set_assoc1_len(length as f32); window.set_assoc1_angle(base_angle_deg as f32); window.set_assoc1_visible(true); window.set_assoc1_top_label_x(top_label_x as f32); window.set_assoc1_top_label_y(top_label_y as f32); }
-		1 => { window.set_assoc2_x(mid_x as f32); window.set_assoc2_y(mid_y as f32); window.set_assoc2_len(length as f32); window.set_assoc2_angle(base_angle_deg as f32); window.set_assoc2_visible(true); window.set_assoc2_top_label_x(top_label_x as f32); window.set_assoc2_top_label_y(top_label_y as f32); }
-		2 => { window.set_assoc3_x(mid_x as f32); window.set_assoc3_y(mid_y as f32); window.set_assoc3_len(length as f32); window.set_assoc3_angle(base_angle_deg as f32); window.set_assoc3_visible(true); window.set_assoc3_top_label_x(top_label_x as f32); window.set_assoc3_top_label_y(top_label_y as f32); }
-		3 => { window.set_assoc4_x(mid_x as f32); window.set_assoc4_y(mid_y as f32); window.set_assoc4_len(length as f32); window.set_assoc4_angle(base_angle_deg as f32); window.set_assoc4_visible(true); window.set_assoc4_top_label_x(top_label_x as f32); window.set_assoc4_top_label_y(top_label_y as f32); }
-		4 => { window.set_assoc5_x(mid_x as f32); window.set_assoc5_y(mid_y as f32); window.set_assoc5_len(length as f32); window.set_assoc5_angle(base_angle_deg as f32); window.set_assoc5_visible(true); window.set_assoc5_top_label_x(top_label_x as f32); window.set_assoc5_top_label_y(top_label_y as f32); }
-		_ => {}
-            }
-	}
-    }
-    
-    // Render messages (positioned along their association lines)
-    for (i, msg) in proj.messages.iter().take(9).enumerate() {
-        if let Some(assoc) = proj.associations.iter().find(|a| a.id == msg.association_id) {
-            if let Some((src, tgt)) = find_association_endpoints(proj, assoc) {
-                let dx = tgt.0 - src.0;
-                let dy = tgt.1 - src.1;
-                let length = ((dx * dx) + (dy * dy)).sqrt();
-                
-                let is_reversed = msg.source_object_id == assoc.target_id;
-                
-                let base_angle = dy.atan2(dx);
-                let final_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
-                let angle_deg = final_angle.to_degrees() as f32;
-                
-                let msgs_on_assoc: Vec<_> = proj.messages.iter()
-                    .filter(|m| m.association_id == msg.association_id)
-                    .collect();
-                let msg_count = msgs_on_assoc.len() as f64;
-                let msg_index = msgs_on_assoc.iter()
-                    .position(|m| m.id == msg.id)
-                    .unwrap_or(0) as f64;
-                
-                let mid_x = (src.0 + tgt.0) / 2.0;
-                let mid_y = (src.1 + tgt.1) / 2.0;
-                
-                let spacing = 18.0;
-                let center_offset = (msg_index - (msg_count - 1.0) / 2.0) * spacing;
-                let perp_x = -dy / length * center_offset;
-                let perp_y = dx / length * center_offset;
-                
-                let msg_x = mid_x + perp_x;
-                let msg_y = mid_y + perp_y;
-                
-                let dir_str = if is_reversed { "<-" } else { "->" };
-                println!("rust-side: MSG[{}] id={} assoc={} {} {} {} angle={:.1}° pos=({:.0},{:.0}) vis=true dir={}",
-                    i, msg.id, msg.association_id,
-                    msg.source_object_id, dir_str, msg.target_object_id,
-                    angle_deg, msg_x, msg_y, dir_str);
-                
-                match i {
-                    0 => { window.set_msg1_seq(msg.sequence_number.clone().into()); window.set_msg1_svc(msg.service_name.clone().into()); window.set_msg1_x(msg_x as f32); window.set_msg1_y(msg_y as f32); window.set_msg1_angle(angle_deg as f32); window.set_msg1_vis(true); }
-                    1 => { window.set_msg2_seq(msg.sequence_number.clone().into()); window.set_msg2_svc(msg.service_name.clone().into()); window.set_msg2_x(msg_x as f32); window.set_msg2_y(msg_y as f32); window.set_msg2_angle(angle_deg as f32); window.set_msg2_vis(true); }
-                    2 => { window.set_msg3_seq(msg.sequence_number.clone().into()); window.set_msg3_svc(msg.service_name.clone().into()); window.set_msg3_x(msg_x as f32); window.set_msg3_y(msg_y as f32); window.set_msg3_angle(angle_deg as f32); window.set_msg3_vis(true); }
-                    3 => { window.set_msg4_seq(msg.sequence_number.clone().into()); window.set_msg4_svc(msg.service_name.clone().into()); window.set_msg4_x(msg_x as f32); window.set_msg4_y(msg_y as f32); window.set_msg4_angle(angle_deg as f32); window.set_msg4_vis(true); }
-                    4 => { window.set_msg5_seq(msg.sequence_number.clone().into()); window.set_msg5_svc(msg.service_name.clone().into()); window.set_msg5_x(msg_x as f32); window.set_msg5_y(msg_y as f32); window.set_msg5_angle(angle_deg as f32); window.set_msg5_vis(true); }
-                    5 => { window.set_msg6_seq(msg.sequence_number.clone().into()); window.set_msg6_svc(msg.service_name.clone().into()); window.set_msg6_x(msg_x as f32); window.set_msg6_y(msg_y as f32); window.set_msg6_angle(angle_deg as f32); window.set_msg6_vis(true); }
-                    6 => { window.set_msg7_seq(msg.sequence_number.clone().into()); window.set_msg7_svc(msg.service_name.clone().into()); window.set_msg7_x(msg_x as f32); window.set_msg7_y(msg_y as f32); window.set_msg7_angle(angle_deg as f32); window.set_msg7_vis(true); }
-                    7 => { window.set_msg8_seq(msg.sequence_number.clone().into()); window.set_msg8_svc(msg.service_name.clone().into()); window.set_msg8_x(msg_x as f32); window.set_msg8_y(msg_y as f32); window.set_msg8_angle(angle_deg as f32); window.set_msg8_vis(true); }
-                    8 => { window.set_msg9_seq(msg.sequence_number.clone().into()); window.set_msg9_svc(msg.service_name.clone().into()); window.set_msg9_x(msg_x as f32); window.set_msg9_y(msg_y as f32); window.set_msg9_angle(angle_deg as f32); window.set_msg9_vis(true); }
-                    _ => {}
-                }
-            }
-        }
-    }
-    
+            Some(CanvasMsg {
+                id: msg.id.clone().into(),
+                seq: msg.sequence_number.clone().into(),
+                svc: msg.service_name.clone().into(),
+                x: msg_x as f32,
+                y: msg_y as f32,
+                angle: final_angle.to_degrees() as f32,
+            })
+        }).collect();
+    window.set_canvas_msgs(ModelRc::new(VecModel::from_slice(&msgs)));
+
+    println!("rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",
+        objects.len(), assocs.len(), msgs.len());
+
     // Update properties panel if object is selected
     if let Some(sel_id) = selected_id {
         if let Some(obj) = proj.objects.iter().find(|o| o.id == sel_id) {
@@ -845,48 +866,6 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
         }
     } else {
         window.set_has_selection(false);
-    }
-}
-
-fn clear_ui(window: &MainWindow) {
-    for i in 0..10 {
-        match i {
-            0 => { window.set_obj1_visible(false); window.set_obj1_selected(false); }
-            1 => { window.set_obj2_visible(false); window.set_obj2_selected(false); }
-            2 => { window.set_obj3_visible(false); window.set_obj3_selected(false); }
-            3 => { window.set_obj4_visible(false); window.set_obj4_selected(false); }
-            4 => { window.set_obj5_visible(false); window.set_obj5_selected(false); }
-            5 => { window.set_obj6_visible(false); window.set_obj6_selected(false); }
-            6 => { window.set_obj7_visible(false); window.set_obj7_selected(false); }
-            7 => { window.set_obj8_visible(false); window.set_obj8_selected(false); }
-            8 => { window.set_obj9_visible(false); window.set_obj9_selected(false); }
-            9 => { window.set_obj10_visible(false); window.set_obj10_selected(false); }
-            _ => {}
-        }
-    }
-    for i in 0..5 {
-        match i {
-            0 => window.set_assoc1_visible(false),
-            1 => window.set_assoc2_visible(false),
-            2 => window.set_assoc3_visible(false),
-            3 => window.set_assoc4_visible(false),
-            4 => window.set_assoc5_visible(false),
-            _ => {}
-        }
-    }
-    for i in 0..9 {
-        match i {
-            0 => window.set_msg1_vis(false),
-            1 => window.set_msg2_vis(false),
-            2 => window.set_msg3_vis(false),
-            3 => window.set_msg4_vis(false),
-            4 => window.set_msg5_vis(false),
-            5 => window.set_msg6_vis(false),
-            6 => window.set_msg7_vis(false),
-            7 => window.set_msg8_vis(false),
-            8 => window.set_msg9_vis(false),
-            _ => {}
-        }
     }
 }
 
@@ -906,18 +885,14 @@ fn layout_objects_internal(project: &Rc<RefCell<RucdProject>>) {
         println!("rust-side:  No objects to layout");
         return;
     }
-    
+
+    // Canvas geometry mirrors MainWindow in mainwindow.slint:
+    // canvas_width  = 1200 - properties_width(320) - divider(6) - scrollbar(20)
+    // canvas_height = 750  - toolbar_height(50)    - scrollbar(20)
+    let canvas = rs_dma_lib::layout::Canvas::new(854.0, 680.0, 40.0);
+
     let count = proj_mut.objects.len();
-    let cols = ((count as f64).sqrt().ceil() as usize).max(2);
-    let spacing_x = 280.0;
-    let spacing_y = 200.0;
-    
-    for (i, obj) in proj_mut.objects.iter_mut().enumerate() {
-        let col = i % cols;
-        let row = i / cols;
-        obj.x = 80.0 + (col as f64 * spacing_x);
-        obj.y = 80.0 + (row as f64 * spacing_y);
-    }
-    
-    println!("rust-side: ✓ Layout: {} objects in {} columns", count, cols);
+    rs_dma_lib::layout::apply_equal_gravity(&mut proj_mut.objects, canvas);
+
+    println!("rust-side: ✓ Layout: {} objects, equal-gravity n-body simulation", count);
 }
