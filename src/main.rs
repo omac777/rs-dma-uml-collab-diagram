@@ -65,6 +65,82 @@ fn parse_services_input(input: &str) -> Vec<RustService> {
         .collect()
 }
 
+/// Rewrite each message's `sequence_number` to its 1-based global position in
+/// `order`. Messages not named in `order` keep their existing number (this only
+/// ever runs with the full id list, so it is a no-op safety branch).
+fn renumber_messages(proj: &mut RucdProject, order: &[String]) {
+    for (idx, id) in order.iter().enumerate() {
+        if let Some(msg) = proj.messages.iter_mut().find(|m| m.id == *id) {
+            msg.sequence_number = (idx + 1).to_string();
+        }
+    }
+}
+
+/// Restore the message vector to exactly `order` (by id) and renumber to the
+/// matching 1-based global sequence. Used by undo/redo of a reorder action.
+fn apply_message_order(proj: &mut RucdProject, order: &[String]) {
+    proj.messages.sort_by_key(|m| {
+        order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX)
+    });
+    renumber_messages(proj, order);
+}
+
+/// Move the message `id` by `displacement` positions in the global message
+/// order (across all associations). `up` moves toward the start of the list.
+/// Reorders the message vector, renumbers every message to its new 1-based
+/// global position, records one undoable `ReorderMessages` action (holding the
+/// NEW order so undo restores the old vector order and redo reapplies this
+/// one), and re-renders. Returns nothing; logs to stdout.
+fn move_message_by_displacement(
+    win: &MainWindow,
+    proj: &Rc<RefCell<RucdProject>>,
+    hist: &Rc<RefCell<rs_dma_lib::history::History>>,
+    sel: &Rc<RefCell<Option<String>>>,
+    displacement: i32,
+    up: bool,
+) {
+    let Some(id) = sel.borrow().clone() else {
+        println!("rust-side: ⚠ No message selected; nothing to move");
+        return;
+    };
+    let displacement = displacement.max(1) as usize;
+    // Compute the new id order without holding a mutable borrow.
+    let (old_order, new_order) = {
+        let proj_b = proj.borrow();
+        let ids: Vec<String> = proj_b.messages.iter().map(|m| m.id.clone()).collect();
+        let Some(cur) = ids.iter().position(|x| *x == id) else {
+            println!("rust-side: ⚠ Message {} not found; nothing to move", id);
+            return;
+        };
+        let target = if up {
+            cur.saturating_sub(displacement)
+        } else {
+            (cur + displacement).min(ids.len() - 1)
+        };
+        if target == cur {
+            println!("rust-side: • Message {} already at boundary; no move", id);
+            return;
+        }
+        let mut new_ids = ids.clone();
+        let moved = new_ids.remove(cur);
+        new_ids.insert(target, moved);
+        (ids, new_ids)
+    };
+    {
+        let mut proj_mut = proj.borrow_mut();
+        // Reorder the message vector to match new_order, then renumber.
+        proj_mut.messages.sort_by_key(|m| {
+            new_order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX)
+        });
+        renumber_messages(&mut proj_mut, &new_order);
+    }
+    // Record both orders so undo restores the old sequence and redo reapplies
+    // the new one (see the undo/redo ReorderMessages arms).
+    hist.borrow_mut().push(rs_dma_lib::history::Action::ReorderMessages { old_order, new_order });
+    println!("rust-side: ✓ Moved message {}", id);
+    render_all(win, &proj.borrow(), Selection::Message(&id));
+}
+
 fn main() {
     println!("rust-side: Rust UML Collaboration Diagram Editor v0.2");
     println!("rust-side: Features: Selection | Editing | Associations | Directory Import");
@@ -232,6 +308,10 @@ fn main() {
 			println!("rust-side: ✓ Undo: restored message {}", id);
                     }
 		}
+			rs_dma_lib::history::Action::ReorderMessages { old_order, .. } => {
+                    apply_message_order(&mut proj, &old_order);
+			println!("rust-side: ✓ Undo: restored message order");
+		}
             }
             drop(proj);
             *sel_undo.borrow_mut() = None;
@@ -293,6 +373,10 @@ fn main() {
 			*msg = new_message;
 			println!("rust-side: ✓ Redo: updated message {}", id);
                     }
+		}
+			rs_dma_lib::history::Action::ReorderMessages { new_order, .. } => {
+                    apply_message_order(&mut proj, &new_order);
+			println!("rust-side: ✓ Redo: reapplied message order");
 		}
             }
             drop(proj);
@@ -718,6 +802,34 @@ fn main() {
         println!("rust-side: ✓ Updated message {}", id);
         render_all(&msg_edit_win, &msg_edit_proj.borrow(), Selection::Message(&id));
     });
+
+    // === REORDER MESSAGE (global sequence, by displacement notch) ===
+    // Moves the selected message `displacement` positions up or down in the
+    // whole message list (across all associations), renumbers every message to
+    // its new 1-based global position, and records one undoable
+    // ReorderMessages action. Up = current - displacement, Down = current +
+    // displacement, clamped to the valid range.
+    let reorder_proj = project.clone();
+    let reorder_win = main_window.clone_strong();
+    let reorder_hist = history.clone();
+    let sel_reorder = selected_msg_id.clone();
+    let up_proj = reorder_proj.clone();
+    let up_win = reorder_win.clone_strong();
+    let up_hist = reorder_hist.clone();
+    let up_sel = sel_reorder.clone();
+    main_window.on_move_message_up(move |displacement: i32| {
+        move_message_by_displacement(&up_win, &up_proj, &up_hist, &up_sel, displacement, true);
+    });
+    let down_proj = reorder_proj.clone();
+    let down_win = reorder_win.clone_strong();
+    let down_hist = reorder_hist.clone();
+    let down_sel = sel_reorder.clone();
+    main_window.on_move_message_down(move |displacement: i32| {
+        move_message_by_displacement(&down_win, &down_proj, &down_hist, &down_sel, displacement, false);
+    });
+    // The shared bindings above are only used to derive the per-closure
+    // clones; drop them so clippy does not flag them as unused.
+    drop((reorder_proj, reorder_win, reorder_hist, sel_reorder));
 
     // === APPLY OBJECT EDIT (attributes + services) ===
     let obj_edit_proj = project.clone();
@@ -1201,6 +1313,8 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
             window.set_selected_msg_id("".into());
             window.set_msg_edit_service_name("".into());
             window.set_msg_edit_reversed(false);
+            window.set_msg_edit_sequence(0);
+            window.set_msg_edit_new_sequence(0);
             window.set_obj_edit_attrs("".into());
             window.set_obj_edit_services("".into());
             window.set_has_selection(false);
@@ -1210,6 +1324,8 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
             window.set_selected_msg_id("".into());
             window.set_msg_edit_service_name("".into());
             window.set_msg_edit_reversed(false);
+            window.set_msg_edit_sequence(0);
+            window.set_msg_edit_new_sequence(0);
             if let Some(obj) = proj.objects.iter().find(|o| o.id == sel_id) {
                 window.set_selected_obj_id(obj.id.clone().into());
                 window.set_selected_obj_name(obj.name.clone().into());
@@ -1250,11 +1366,17 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                 window.set_selected_msg_id(msg.id.clone().into());
                 window.set_msg_edit_service_name(msg.service_name.clone().into());
                 window.set_msg_edit_reversed(reversed);
+                // Current 1-based global position in the whole message list.
+                let pos = proj.messages.iter().position(|m| m.id == msg.id).unwrap_or(0);
+                window.set_msg_edit_sequence((pos + 1) as i32);
+                window.set_msg_edit_new_sequence((pos + 1) as i32);
             } else {
                 // Stale id (deleted message): fall back to the cleared pane.
                 window.set_selected_msg_id("".into());
                 window.set_msg_edit_service_name("".into());
                 window.set_msg_edit_reversed(false);
+                window.set_msg_edit_sequence(0);
+                window.set_msg_edit_new_sequence(0);
             }
         }
     }

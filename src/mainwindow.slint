@@ -932,6 +932,11 @@ export component MainWindow inherits Window {
     // / on_apply_object_edit.
     callback message_clicked(string);
     callback apply_message_edit;
+    // Global message reordering. `displacement` is the SpinBox notch value;
+    // the handler moves the selected message by that many positions in the
+    // whole message list and renumbers. Applied immediately (undoable).
+    callback move_message_up(int);
+    callback move_message_down(int);
     callback apply_object_edit;
     callback object_hovered(string, bool);
     callback association_clicked(string);
@@ -979,6 +984,12 @@ export component MainWindow inherits Window {
     in-out property <string> selected_msg_id: "";
     in-out property <string> msg_edit_service_name: "";
     in-out property <bool> msg_edit_reversed: false;
+    // Global sequence controls: the message's current 1-based position in the
+    // whole message list, the displacement notch (SpinBox value, min 1), and
+    // the resulting position the Up/Down buttons would produce.
+    in-out property <int> msg_edit_sequence: 0;
+    in-out property <int> msg_edit_displacement: 1;
+    in-out property <int> msg_edit_new_sequence: 0;
     in-out property <string> obj_edit_attrs: "";
     in-out property <string> obj_edit_services: "";
 
@@ -1101,7 +1112,7 @@ export component MainWindow inherits Window {
 
             // Message editor: shows when a message label was clicked.
             if (selected_msg_id != "") : Rectangle {
-                height: 208px;
+                height: 300px;
                 background: #ffffff;
                 border-width: 1px;
                 border-color: #d0d0d0;
@@ -1186,8 +1197,100 @@ export component MainWindow inherits Window {
                     TouchArea { clicked => { msg_edit_reversed = true; } }
                 }
 
+                // --- Global sequence reordering ---
+                // Current position is read-only; the SpinBox sets the
+                // displacement notch and the two buttons move the message that
+                // many slots up/down in the whole message list.
+                Text {
+                    x: 10px; y: 124px;
+                    text: "Sequence: " + msg_edit_sequence;
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 12px;
+                    font-weight: 400;
+                    color: #424242;
+                }
+                Text {
+                    x: 150px; y: 124px;
+                    text: "Move by:";
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 12px;
+                    font-weight: 400;
+                    color: #424242;
+                }
+
+                // Custom displacement stepper (− value +). The default style
+                // has no SpinBox, so this mirrors the file's chip aesthetic
+                // with explicit colors for light/dark contrast. Bound to
+                // msg_edit_displacement (min 1); the Move buttons read it.
+                Rectangle {
+                    x: 205px; y: 120px;
+                    width: 82px; height: 28px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: #1976d2;
+                    border-radius: 4px;
+
+                    Text {
+                        x: 24px; y: 0px;
+                        width: 34px; height: parent.height;
+                        text: msg_edit_displacement;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 13px;
+                        color: #212121;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    // Decrement (clamped at 1).
+                    Text {
+                        x: 2px; y: 0px;
+                        width: 22px; height: parent.height;
+                        text: "\u{2212}";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: #1976d2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        x: 0px; width: 22px; height: parent.height;
+                        clicked => { if (msg_edit_displacement > 1) { msg_edit_displacement -= 1; } }
+                    }
+                    // Increment.
+                    Text {
+                        x: 60px; y: 0px;
+                        width: 22px; height: parent.height;
+                        text: "+";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: #1976d2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        x: 60px; width: 22px; height: parent.height;
+                        clicked => { if (msg_edit_displacement < 999) { msg_edit_displacement += 1; } }
+                    }
+                }
+
+                // Move Up: target = current - displacement. Move Down: +.
+                // Both clamp to the valid range in the rust handler.
                 WizardButton {
-                    x: 10px; y: 166px;
+                    x: 10px; y: 160px;
+                    width: 136px;
+                    label: "\u{25b2} Move Up";
+                    clicked => { move_message_up(msg_edit_displacement); }
+                }
+                WizardButton {
+                    x: 150px; y: 160px;
+                    width: 136px;
+                    label: "\u{25bc} Move Down";
+                    clicked => { move_message_down(msg_edit_displacement); }
+                }
+
+                WizardButton {
+                    x: 10px; y: 258px;
                     label: "Apply";
                     primary: true;
                     clicked => { apply_message_edit(); }
