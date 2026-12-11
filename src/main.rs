@@ -20,9 +20,9 @@ fn main() {
     let selected_obj_id = Rc::new(RefCell::new(Option::<String>::None));
     let assoc_source_id = Rc::new(RefCell::new(None::<String>));
     let ingested_types = Rc::new(RefCell::new(Vec::<RustType>::new()));
-    let next_msg_seq = Rc::new(RefCell::new(1));
+    let _next_msg_seq = Rc::new(RefCell::new(1));
     
-    render_all(&main_window, &*project.borrow(), selected_obj_id.borrow().as_deref());
+    render_all(&main_window, &project.borrow(), selected_obj_id.borrow().as_deref());
 
     // === NEW PROJECT ===
     let proj1 = project.clone();
@@ -32,7 +32,7 @@ fn main() {
         *proj1.borrow_mut() = RucdProject::new("Untitled");
         *sel1.borrow_mut() = None;
         win1.set_project_name("Untitled".into());
-        render_all(&win1, &*proj1.borrow(), None);
+        render_all(&win1, &proj1.borrow(), None);
         println!("rust-side: ✓ New project created");
     });
 
@@ -52,7 +52,7 @@ fn main() {
                     *sel2.borrow_mut() = None;
                     let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
                     win2.set_project_name(filename.into());
-                    render_all(&win2, &*proj2.borrow(), None);
+                    render_all(&win2, &proj2.borrow(), None);
                     println!("rust-side: ✓ Opened: {}", path.display());
                 }
                 Err(e) => println!("rust-side: ✗ Load failed: {}", e),
@@ -77,7 +77,7 @@ fn main() {
                 path
             };
             
-            match save_project(&*proj3.borrow(), &path) {
+            match save_project(&proj3.borrow(), &path) {
                 Ok(_) => println!("rust-side: ✓ Saved: {}", path.display()),
                 Err(e) => println!("rust-side: ✗ Save failed: {}", e),
             }
@@ -142,7 +142,7 @@ fn main() {
             }
             drop(proj);
             *sel_undo.borrow_mut() = None;
-            render_all(&win_undo, &*proj_undo.borrow(), None);
+            render_all(&win_undo, &proj_undo.borrow(), None);
 	}
     });
 
@@ -202,12 +202,12 @@ fn main() {
             }
             drop(proj);
             *sel_redo.borrow_mut() = None;
-            render_all(&win_redo, &*proj_redo.borrow(), None);
+            render_all(&win_redo, &proj_redo.borrow(), None);
 	}
     });    
 
     // === INGEST RUST DIRECTORY ===
-    let proj4 = project.clone();
+    let _proj4 = project.clone();
     let types4 = ingested_types.clone();
     let sel4 = selected_obj_id.clone();
     let win4 = main_window.clone_strong();
@@ -261,7 +261,7 @@ fn main() {
 
     // === TYPE SELECTION (dynamic: one handler for any ingested type) ===
     let win_sel = main_window.clone_strong();
-    let types_sel = ingested_types.clone();
+    let _types_sel = ingested_types.clone();
     main_window.on_ingested_type_selected(move |name| {
 	win_sel.set_dialog_selected_type(name);
     });
@@ -453,14 +453,14 @@ fn main() {
 
 	// Auto-layout and render
 	layout_objects_internal(&proj_confirm);
-	render_all(&win_confirm, &*proj_confirm.borrow(), sel_confirm.borrow().as_deref());
+	render_all(&win_confirm, &proj_confirm.borrow(), sel_confirm.borrow().as_deref());
     });
 
 
     // === ASSOCIATION CREATION (click 2 objects) ===
-    let proj6 = project.clone();
+    let _proj6 = project.clone();
     let assoc_src = assoc_source_id.clone();
-    let sel6 = selected_obj_id.clone();
+    let _sel6 = selected_obj_id.clone();
     let win6a = main_window.clone_strong();
     main_window.on_start_association(move || {
         *assoc_src.borrow_mut() = None;
@@ -477,25 +477,14 @@ fn main() {
         let is_assoc_mode = win6b.get_creating_association();
         
         if is_assoc_mode {
-            let src = assoc_src2.borrow().clone();
-            if src.is_none() {
-                // First object clicked
-                *assoc_src2.borrow_mut() = Some(id.clone());
-                *sel6b.borrow_mut() = Some(id.clone());
-                println!("rust-side: → Selected first object: {}", id);
-                
-                // Highlight the selected object
-                render_all(&win6b, &*proj6b.borrow(), Some(&id));
-            } else {
+            if let Some(source) = assoc_src2.borrow().clone() {
                 // Second object clicked - create association
                 let target = id;
-                let source = src.unwrap();
-                
                 if source == target {
                     println!("rust-side:  Can't associate object with itself");
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
-                    render_all(&win6b, &*proj6b.borrow(), None);
+                    render_all(&win6b, &proj6b.borrow(), None);
                     return;
                 }
                 
@@ -510,7 +499,7 @@ fn main() {
                     println!("rust-side: ⚠ Association already exists between {} and {}", source, target);
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
-                    render_all(&win6b, &*proj6b.borrow(), None);
+                    render_all(&win6b, &proj6b.borrow(), None);
                     return;
                 }
                 
@@ -526,13 +515,21 @@ fn main() {
                 *sel6b.borrow_mut() = None;
                 drop(proj_mut);
                 
-                render_all(&win6b, &*proj6b.borrow(), None);
+                render_all(&win6b, &proj6b.borrow(), None);
+            } else {
+                // First object clicked
+                *assoc_src2.borrow_mut() = Some(id.clone());
+                *sel6b.borrow_mut() = Some(id.clone());
+                println!("rust-side: → Selected first object: {}", id);
+                
+                // Highlight the selected object
+                render_all(&win6b, &proj6b.borrow(), Some(&id));
             }
         } else {
             // Normal selection mode
             *sel6b.borrow_mut() = Some(id.clone());
             println!("rust-side: ✓ Selected object: {}", id);
-            render_all(&win6b, &*proj6b.borrow(), Some(&id));
+            render_all(&win6b, &proj6b.borrow(), Some(&id));
         }
     });
 
@@ -591,7 +588,7 @@ fn main() {
         }
         
         msg_window.set_creating_message(false);
-        render_all(&msg_window, &*msg_proj.borrow(), None);
+        render_all(&msg_window, &msg_proj.borrow(), None);
     });
 
     // Association line clicked (when in message mode)  
@@ -651,7 +648,7 @@ fn main() {
         }
         
         msg_window2.set_creating_message(false);
-        render_all(&msg_window2, &*msg_proj2.borrow(), None);
+        render_all(&msg_window2, &msg_proj2.borrow(), None);
     });
 
     // === SHOW SAMPLE OBJECTS ===
@@ -728,7 +725,7 @@ fn main() {
         
         drop(pb);
         *sel7b.borrow_mut() = None;
-        render_all(&win7, &*proj7.borrow(), None);
+        render_all(&win7, &proj7.borrow(), None);
         println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
     });
 
@@ -740,7 +737,7 @@ fn main() {
         layout_objects_internal(&project);
         win8.set_creating_association(false);
         *assoc_src3.borrow_mut() = None;
-        render_all(&win8, &*project.borrow(), sel8.borrow().as_deref());
+        render_all(&win8, &project.borrow(), sel8.borrow().as_deref());
     });
 
     println!("rust-side: Ready! Features:");
