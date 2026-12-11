@@ -814,7 +814,6 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
             let (src, tgt) = find_association_endpoints(proj, assoc)?;
             let dx = tgt.0 - src.0;
             let dy = tgt.1 - src.1;
-            let length = ((dx * dx) + (dy * dy)).sqrt();
 
             let is_reversed = msg.source_object_id == assoc.target_id;
             let base_angle = dy.atan2(dx);
