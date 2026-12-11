@@ -1124,8 +1124,35 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
             }
 
             let is_reversed = msg.source_object_id == assoc.target_id;
-            let base_angle = dy.atan2(dx);
-            let dir_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
+            // True (un-normalized) message direction, used only to decide the
+            // arrow glyph; the label itself is rotated by the upright-normalized
+            // angle below.
+            let true_dir_angle = if is_reversed {
+                dy.atan2(dx) + std::f64::consts::PI
+            } else {
+                dy.atan2(dx)
+            };
+            // Label rotation must keep the chip-stack text upright: fold the
+            // direction angle into (-90°, 90°]. A raw base_angle + 180° for
+            // reversed messages (or any base_angle beyond ±90°) would render
+            // the text upside-down. Two-step fold avoids the infinite loop a
+            // naive while-loop hits exactly at ±180°.
+            let mut dir_angle = true_dir_angle.rem_euclid(2.0 * std::f64::consts::PI);
+            if dir_angle > std::f64::consts::PI {
+                dir_angle -= 2.0 * std::f64::consts::PI;
+            }
+            if dir_angle > std::f64::consts::FRAC_PI_2 {
+                dir_angle -= std::f64::consts::PI;
+            } else if dir_angle <= -std::f64::consts::FRAC_PI_2 {
+                dir_angle += std::f64::consts::PI;
+            }
+            // The glyph points along the label's +x axis when that axis aligns
+            // with the true message direction. `true_dir_angle - dir_angle` is
+            // always an exact multiple of π (the fold only adds/subtracts π),
+            // so its cosine is ±1 with no angle-wrapping ambiguity: +1 means
+            // the +x glyph points along the message (right arrow), -1 means it
+            // points against it (left arrow).
+            let arrow_points_left = (true_dir_angle - dir_angle).cos() < 0.0;
 
             // Index within this association's messages, in project order.
             let msgs_on_assoc: Vec<&Message> = proj.messages.iter()
@@ -1149,7 +1176,13 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                 x: msg_x as f32,
                 y: msg_y as f32,
                 angle: dir_angle.to_degrees() as f32,
-                reversed: is_reversed,
+                // Arrow direction: the normalized label rotation keeps text
+                // upright, so the glyph must encode the *true* message
+                // direction separately. After normalization the chip's +x axis
+                // points along `dir_angle`; the message runs along the original
+                // (un-normalized) direction, so flip the glyph whenever the
+                // normalization subtracted 180° (i.e. the two differ by π).
+                reversed: arrow_points_left,
             })
         }).collect();
     window.set_canvas_msgs(ModelRc::new(VecModel::from_slice(&msgs)));
