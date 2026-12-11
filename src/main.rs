@@ -8,6 +8,63 @@ use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// What the user has selected on the canvas. Object and message selection
+/// are mutually exclusive: the Properties pane shows the matching editor
+/// (slint-ui gates the message editor on selected_msg_id and the object
+/// editor on selected_obj_id with an empty selected_msg_id).
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    None,
+    Object(&'a str),
+    Message(&'a str),
+}
+
+/// Comma-separated rendering of a field list for the Properties editor:
+/// "name" or "name: ty" per entry, matching the wizard's input format.
+fn fields_to_edit_string(fields: &[RustField]) -> String {
+    fields
+        .iter()
+        .map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Comma-separated rendering of a service list for the Properties editor.
+fn services_to_edit_string(services: &[RustService]) -> String {
+    services
+        .iter()
+        .map(|s| s.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse the Properties editor's attrs input ("name" or "name: ty",
+/// comma-separated) into fields. Same grammar as the create wizard.
+fn parse_fields_input(input: &str) -> Vec<RustField> {
+    input
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut parts = s.splitn(2, ':');
+            let name = parts.next().unwrap_or("").trim().to_string();
+            let ty = parts.next().map(|t| t.trim().to_string()).unwrap_or_default();
+            RustField { name, ty }
+        })
+        .filter(|f| !f.name.is_empty())
+        .collect()
+}
+
+/// Parse the Properties editor's services input (comma-separated names).
+fn parse_services_input(input: &str) -> Vec<RustService> {
+    input
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(RustService::named)
+        .collect()
+}
+
 fn main() {
     println!("rust-side: Rust UML Collaboration Diagram Editor v0.2");
     println!("rust-side: Features: Selection | Editing | Associations | Directory Import");
@@ -18,6 +75,7 @@ fn main() {
     let project = Rc::new(RefCell::new(RucdProject::new("Untitled")));
     let history = Rc::new(RefCell::new(rs_dma_lib::history::History::new()));
     let selected_obj_id = Rc::new(RefCell::new(Option::<String>::None));
+    let selected_msg_id = Rc::new(RefCell::new(Option::<String>::None));
     let assoc_source_id = Rc::new(RefCell::new(None::<String>));
     let ingested_types = Rc::new(RefCell::new(Vec::<RustType>::new()));
     // Monotonic counters: never reused, reseeded on Open so loaded
@@ -25,11 +83,12 @@ fn main() {
     let next_obj_num = Rc::new(RefCell::new(1u32));
     let next_msg_num = Rc::new(RefCell::new(1u32));
     
-    render_all(&main_window, &project.borrow(), selected_obj_id.borrow().as_deref());
+    render_all(&main_window, &project.borrow(), Selection::None);
 
     // === NEW PROJECT ===
     let proj1 = project.clone();
     let sel1 = selected_obj_id.clone();
+    let sel_msg1 = selected_msg_id.clone();
     let hist1 = history.clone();
     let assoc_src1 = assoc_source_id.clone();
     let next_obj1 = next_obj_num.clone();
@@ -38,18 +97,20 @@ fn main() {
     main_window.on_new_project(move || {
         *proj1.borrow_mut() = RucdProject::new("Untitled");
         *sel1.borrow_mut() = None;
+        *sel_msg1.borrow_mut() = None;
         *assoc_src1.borrow_mut() = None;
         hist1.borrow_mut().clear();
         *next_obj1.borrow_mut() = 1;
         *next_msg1.borrow_mut() = 1;
         win1.set_project_name("Untitled".into());
-        render_all(&win1, &proj1.borrow(), None);
+        render_all(&win1, &proj1.borrow(), Selection::None);
         println!("rust-side: ✓ New project created");
     });
 
     // === OPEN PROJECT ===
     let proj2 = project.clone();
     let sel2 = selected_obj_id.clone();
+    let sel_msg2 = selected_msg_id.clone();
     let hist2 = history.clone();
     let types2 = ingested_types.clone();
     let next_obj2 = next_obj_num.clone();
@@ -66,6 +127,7 @@ fn main() {
                 Ok(p) => {
                     *proj2.borrow_mut() = p;
                     *sel2.borrow_mut() = None;
+                    *sel_msg2.borrow_mut() = None;
                     *assoc_src_open.borrow_mut() = None;
                     hist2.borrow_mut().clear();
                     // Reseed counters above every loaded id so new
@@ -82,7 +144,7 @@ fn main() {
                     *types2.borrow_mut() = proj2.borrow().ingested_types.clone();
                     let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
                     win2.set_project_name(filename.into());
-                    render_all(&win2, &proj2.borrow(), None);
+                    render_all(&win2, &proj2.borrow(), Selection::None);
                     println!("rust-side: ✓ Opened: {}", path.display());
                 }
                 Err(e) => println!("rust-side: ✗ Load failed: {}", e),
@@ -118,6 +180,7 @@ fn main() {
     let hist_undo = history.clone();
     let proj_undo = project.clone();
     let sel_undo = selected_obj_id.clone();
+    let sel_msg_undo = selected_msg_id.clone();
     let win_undo = main_window.clone_strong();
     main_window.on_undo_action(move || {
 	let mut hist = hist_undo.borrow_mut();
@@ -172,7 +235,8 @@ fn main() {
             }
             drop(proj);
             *sel_undo.borrow_mut() = None;
-            render_all(&win_undo, &proj_undo.borrow(), None);
+            *sel_msg_undo.borrow_mut() = None;
+            render_all(&win_undo, &proj_undo.borrow(), Selection::None);
 	}
     });
 
@@ -180,6 +244,7 @@ fn main() {
     let hist_redo = history.clone();
     let proj_redo = project.clone();
     let sel_redo = selected_obj_id.clone();
+    let sel_msg_redo = selected_msg_id.clone();
     let win_redo = main_window.clone_strong();
     main_window.on_redo_action(move || {
 	let mut hist = hist_redo.borrow_mut();
@@ -232,7 +297,8 @@ fn main() {
             }
             drop(proj);
             *sel_redo.borrow_mut() = None;
-            render_all(&win_redo, &proj_redo.borrow(), None);
+            *sel_msg_redo.borrow_mut() = None;
+            render_all(&win_redo, &proj_redo.borrow(), Selection::None);
 	}
     });    
 
@@ -240,6 +306,7 @@ fn main() {
     let proj4 = project.clone();
     let types4 = ingested_types.clone();
     let sel4 = selected_obj_id.clone();
+    let sel_msg4 = selected_msg_id.clone();
     let win4 = main_window.clone_strong();
     main_window.on_ingest_sources(move || {
         let dialog = rfd::FileDialog::new()
@@ -252,6 +319,7 @@ fn main() {
             
             *types4.borrow_mut() = types;
             *sel4.borrow_mut() = None;
+            *sel_msg4.borrow_mut() = None;
             
             // Persist into the project so Ingest survives Save/Open.
             proj4.borrow_mut().ingested_types = types4.borrow().clone();
@@ -359,6 +427,7 @@ fn main() {
     let proj_confirm = project.clone();
     let hist_confirm = history.clone();
     let sel_confirm = selected_obj_id.clone();
+    let sel_msg_confirm = selected_msg_id.clone();
     let next_obj_confirm = next_obj_num.clone();
     let types_ingest_for_confirm = ingested_types.clone();
 
@@ -386,25 +455,8 @@ fn main() {
 	}
 
 	// Parse comma-separated fields ("name" or "name: ty")
-	let fields: Vec<RustField> = fields_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-	        let mut parts = s.splitn(2, ':');
-	        let name = parts.next().unwrap_or("").trim().to_string();
-	        let ty = parts.next().map(|t| t.trim().to_string()).unwrap_or_default();
-	        RustField { name, ty }
-            })
-            .filter(|f| !f.name.is_empty())
-            .collect();
-
-	let services: Vec<RustService> = services_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(RustService::named)
-            .collect();
+	let fields = parse_fields_input(&fields_str);
+	let services = parse_services_input(&services_str);
 
 	// Parse enums: groups separated by ';', each "Name: V1, V2".
 	// David's bound: variant names only, no discriminants.
@@ -489,7 +541,11 @@ fn main() {
 
 	// Auto-layout and render
 	layout_objects_internal(&proj_confirm, &hist_confirm);
-	render_all(&win_confirm, &proj_confirm.borrow(), sel_confirm.borrow().as_deref());
+	// A new object invalidates any message selection: clear it so the
+	// pane does not keep a stale editor open.
+	*sel_msg_confirm.borrow_mut() = None;
+	let sel = sel_confirm.borrow().clone();
+	render_all(&win_confirm, &proj_confirm.borrow(), sel.as_deref().map_or(Selection::None, Selection::Object));
     });
 
 
@@ -508,6 +564,7 @@ fn main() {
     let proj6b = project.clone();
     let assoc_src2 = assoc_source_id.clone();
     let sel6b = selected_obj_id.clone();
+    let sel_msg6b = selected_msg_id.clone();
     let hist6b = history.clone();
     main_window.on_object_clicked(move |obj_id: slint::SharedString| {
         let id = obj_id.to_string();
@@ -522,7 +579,8 @@ fn main() {
                     println!("rust-side:  Can't associate object with itself");
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
-                    render_all(&win6b, &proj6b.borrow(), None);
+                    *sel_msg6b.borrow_mut() = None;
+                    render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
                 
@@ -538,7 +596,8 @@ fn main() {
                     drop(proj_mut);
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
-                    render_all(&win6b, &proj6b.borrow(), None);
+                    *sel_msg6b.borrow_mut() = None;
+                    render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
                 
@@ -555,23 +614,155 @@ fn main() {
                 win6b.set_creating_association(false);
                 *assoc_src2.borrow_mut() = None;
                 *sel6b.borrow_mut() = None;
+                *sel_msg6b.borrow_mut() = None;
                 
-                render_all(&win6b, &proj6b.borrow(), None);
+                render_all(&win6b, &proj6b.borrow(), Selection::None);
             } else {
                 // First object clicked
                 *assoc_src2.borrow_mut() = Some(id.clone());
                 *sel6b.borrow_mut() = Some(id.clone());
+                // Object selection is mutually exclusive with message
+                // selection: drop any pending message editor.
+                *sel_msg6b.borrow_mut() = None;
                 println!("rust-side: → Selected first object: {}", id);
                 
                 // Highlight the selected object
-                render_all(&win6b, &proj6b.borrow(), Some(&id));
+                render_all(&win6b, &proj6b.borrow(), Selection::Object(&id));
             }
         } else {
             // Normal selection mode
             *sel6b.borrow_mut() = Some(id.clone());
+            // Object selection is mutually exclusive with message
+            // selection: drop any pending message editor.
+            *sel_msg6b.borrow_mut() = None;
             println!("rust-side: ✓ Selected object: {}", id);
-            render_all(&win6b, &proj6b.borrow(), Some(&id));
+            render_all(&win6b, &proj6b.borrow(), Selection::Object(&id));
         }
+    });
+
+    // === MESSAGE SELECTION (Properties pane message editor) ===
+    let msg_sel_proj = project.clone();
+    let msg_sel_win = main_window.clone_strong();
+    let sel_msg_sel = selected_msg_id.clone();
+    let sel_obj_sel = selected_obj_id.clone();
+    main_window.on_message_clicked(move |msg_id: slint::SharedString| {
+        let id = msg_id.to_string();
+        // Message selection is mutually exclusive with object selection.
+        *sel_obj_sel.borrow_mut() = None;
+        *sel_msg_sel.borrow_mut() = Some(id.clone());
+        // Clicking a message also exits any in-progress creation modes so
+        // the next canvas click is a plain selection.
+        msg_sel_win.set_creating_association(false);
+        msg_sel_win.set_creating_message(false);
+        let proj = msg_sel_proj.borrow();
+        if proj.messages.iter().any(|m| m.id == id) {
+            println!("rust-side: ✓ Selected message: {}", id);
+            render_all(&msg_sel_win, &proj, Selection::Message(&id));
+        } else {
+            println!("rust-side: ⚠ Message {} no longer exists; cleared", id);
+            *sel_msg_sel.borrow_mut() = None;
+            render_all(&msg_sel_win, &proj, Selection::None);
+        }
+    });
+
+    // === APPLY MESSAGE EDIT (service name + direction) ===
+    let msg_edit_proj = project.clone();
+    let msg_edit_win = main_window.clone_strong();
+    let msg_edit_hist = history.clone();
+    let sel_msg_edit = selected_msg_id.clone();
+    main_window.on_apply_message_edit(move || {
+        let Some(id) = sel_msg_edit.borrow().clone() else {
+            println!("rust-side: ⚠ No message selected; nothing to apply");
+            return;
+        };
+        let new_service = msg_edit_win.get_msg_edit_service_name().trim().to_string();
+        let want_reversed = msg_edit_win.get_msg_edit_reversed();
+
+        // Compute the new message outside any project borrow, then mutate.
+        let updated = {
+            let proj = msg_edit_proj.borrow();
+            let Some(msg) = proj.messages.iter().find(|m| m.id == id) else {
+                println!("rust-side: ⚠ Message {} not found; nothing to apply", id);
+                return;
+            };
+            let old = msg.clone();
+            let Some(assoc) = proj.associations.iter().find(|a| a.id == old.association_id) else {
+                println!("rust-side: ⚠ Association {} of message {} not found", old.association_id, id);
+                return;
+            };
+            let is_reversed = old.source_object_id == assoc.target_id;
+            let mut new_message = old.clone();
+            new_message.service_name = new_service;
+            if want_reversed != is_reversed {
+                // Flip direction by swapping the endpoints, exactly the
+                // inverse of the forward construction in on_add_message.
+                std::mem::swap(&mut new_message.source_object_id, &mut new_message.target_object_id);
+            }
+            (old, new_message)
+        };
+
+        {
+            let mut proj_mut = msg_edit_proj.borrow_mut();
+            if let Some(msg) = proj_mut.messages.iter_mut().find(|m| m.id == id) {
+                *msg = updated.1.clone();
+            } else {
+                println!("rust-side: ⚠ Message {} vanished before apply", id);
+                return;
+            }
+        }
+        msg_edit_hist.borrow_mut().push(rs_dma_lib::history::Action::UpdateMessage {
+            id: id.clone(),
+            old_message: updated.0,
+            new_message: updated.1,
+        });
+        println!("rust-side: ✓ Updated message {}", id);
+        render_all(&msg_edit_win, &msg_edit_proj.borrow(), Selection::Message(&id));
+    });
+
+    // === APPLY OBJECT EDIT (attributes + services) ===
+    let obj_edit_proj = project.clone();
+    let obj_edit_win = main_window.clone_strong();
+    let obj_edit_hist = history.clone();
+    let sel_obj_edit = selected_obj_id.clone();
+    main_window.on_apply_object_edit(move || {
+        let Some(id) = sel_obj_edit.borrow().clone() else {
+            println!("rust-side: ⚠ No object selected; nothing to apply");
+            return;
+        };
+        let attrs_str = obj_edit_win.get_obj_edit_attrs().to_string();
+        let services_str = obj_edit_win.get_obj_edit_services().to_string();
+
+        // Snapshot the old object, then build the new one from the parsed
+        // inputs. Geometry, enums and identity stay untouched.
+        let (old_object, new_object) = {
+            let proj = obj_edit_proj.borrow();
+            let Some(obj) = proj.objects.iter().find(|o| o.id == id) else {
+                println!("rust-side: ⚠ Object {} not found; nothing to apply", id);
+                return;
+            };
+            let old_object = obj.clone();
+            let mut new_object = old_object.clone();
+            new_object.fields = parse_fields_input(&attrs_str);
+            new_object.services = parse_services_input(&services_str);
+            (old_object, new_object)
+        };
+
+        {
+            let mut proj_mut = obj_edit_proj.borrow_mut();
+            if let Some(obj) = proj_mut.objects.iter_mut().find(|o| o.id == id) {
+                *obj = new_object.clone();
+            } else {
+                println!("rust-side: ⚠ Object {} vanished before apply", id);
+                return;
+            }
+        }
+        obj_edit_hist.borrow_mut().push(rs_dma_lib::history::Action::UpdateDuckType {
+            id: id.clone(),
+            old_object,
+            new_object,
+        });
+        println!("rust-side: ✓ Updated duck-type {}", id);
+        render_all(&obj_edit_win, &obj_edit_proj.borrow(), Selection::Object(&id));
     });
 
     // === MESSAGE CREATION (Phase 4b) ===
@@ -638,7 +829,7 @@ fn main() {
         }
         
         msg_window.set_creating_message(false);
-        render_all(&msg_window, &msg_proj.borrow(), None);
+        render_all(&msg_window, &msg_proj.borrow(), Selection::None);
     });
 
     // Association line clicked (when in message mode)  
@@ -711,13 +902,14 @@ fn main() {
         }
         
         msg_window2.set_creating_message(false);
-        render_all(&msg_window2, &msg_proj2.borrow(), None);
+        render_all(&msg_window2, &msg_proj2.borrow(), Selection::None);
     });
 
     // === SHOW SAMPLE OBJECTS ===
     let win7 = main_window.clone_strong();
     let proj7 = project.clone();
     let sel7b = selected_obj_id.clone();
+    let sel_msg7b = selected_msg_id.clone();
     let hist7 = history.clone();
     let next_msg7 = next_msg_num.clone();
     main_window.on_show_sample(move || {
@@ -798,7 +990,8 @@ fn main() {
         
         drop(pb);
         *sel7b.borrow_mut() = None;
-        render_all(&win7, &proj7.borrow(), None);
+        *sel_msg7b.borrow_mut() = None;
+        render_all(&win7, &proj7.borrow(), Selection::None);
         println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
         }
     });
@@ -807,12 +1000,17 @@ fn main() {
     let win8 = main_window.clone_strong();
     let assoc_src3 = assoc_source_id.clone();
     let sel8 = selected_obj_id.clone();
+    let sel_msg8 = selected_msg_id.clone();
     let hist8 = history.clone();
     main_window.on_layout_objects(move || {
         layout_objects_internal(&project, &hist8);
         win8.set_creating_association(false);
         *assoc_src3.borrow_mut() = None;
-        render_all(&win8, &project.borrow(), sel8.borrow().as_deref());
+        // Layout reflows objects; a message selection stays valid but the
+        // pane keeps at most one editor, so drop it here.
+        *sel_msg8.borrow_mut() = None;
+        let sel = sel8.borrow().clone();
+        render_all(&win8, &project.borrow(), sel.as_deref().map_or(Selection::None, Selection::Object));
     });
 
     println!("rust-side: Ready! Features:");
@@ -825,10 +1023,15 @@ fn main() {
     main_window.run().expect("Event loop error");
 }
 
-/// Builds the three canvas models and pushes them to the window in one go.
+/// Builds the three canvas models and pushes them to the window in one go,
+/// then populates the Properties pane for the current selection.
 /// The fixed-slot version capped at 10 objects / 5 associations / 9 messages
 /// and silently dropped the rest; this renders every item in the project.
-fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>) {
+fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>) {
+    let selected_id = match selection {
+        Selection::Object(id) => Some(id),
+        _ => None,
+    };
     // --- Objects (with type compartments) ---
     let objects: Vec<CanvasObject> = proj.objects.iter().map(|obj| {
         let attrs_text = obj.fields.iter()
@@ -954,19 +1157,73 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
     println!("rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",
         objects.len(), assocs.len(), msgs.len());
 
-    // Update properties panel if object is selected
-    if let Some(sel_id) = selected_id {
-        if let Some(obj) = proj.objects.iter().find(|o| o.id == sel_id) {
-            window.set_selected_obj_id(obj.id.clone().into());
-            window.set_selected_obj_name(obj.name.clone().into());
-            window.set_selected_obj_type(obj.type_name.clone().into());
-            window.set_selected_obj_trait(obj.is_trait);
-            window.set_selected_obj_x(obj.x as f32);
-            window.set_selected_obj_y(obj.y as f32);
-            window.set_has_selection(true);
+    // Update properties panel: exactly one editor is populated at a time.
+    // slint-ui shows the message editor iff selected_msg_id != "" and the
+    // object editor iff selected_obj_id != "" && selected_msg_id == "".
+    match selection {
+        Selection::None => {
+            window.set_selected_obj_id("".into());
+            window.set_selected_obj_name("".into());
+            window.set_selected_obj_type("".into());
+            window.set_selected_msg_id("".into());
+            window.set_msg_edit_service_name("".into());
+            window.set_msg_edit_reversed(false);
+            window.set_obj_edit_attrs("".into());
+            window.set_obj_edit_services("".into());
+            window.set_has_selection(false);
         }
-    } else {
-        window.set_has_selection(false);
+        Selection::Object(sel_id) => {
+            // Never leave a stale message editor open next to an object one.
+            window.set_selected_msg_id("".into());
+            window.set_msg_edit_service_name("".into());
+            window.set_msg_edit_reversed(false);
+            if let Some(obj) = proj.objects.iter().find(|o| o.id == sel_id) {
+                window.set_selected_obj_id(obj.id.clone().into());
+                window.set_selected_obj_name(obj.name.clone().into());
+                window.set_selected_obj_type(obj.type_name.clone().into());
+                window.set_selected_obj_trait(obj.is_trait);
+                window.set_selected_obj_x(obj.x as f32);
+                window.set_selected_obj_y(obj.y as f32);
+                window.set_obj_edit_attrs(fields_to_edit_string(&obj.fields).into());
+                window.set_obj_edit_services(services_to_edit_string(&obj.services).into());
+                window.set_has_selection(true);
+            } else {
+                // Stale id (deleted object): fall back to the cleared pane.
+                window.set_selected_obj_id("".into());
+                window.set_selected_obj_name("".into());
+                window.set_selected_obj_type("".into());
+                window.set_obj_edit_attrs("".into());
+                window.set_obj_edit_services("".into());
+                window.set_has_selection(false);
+            }
+        }
+        Selection::Message(sel_msg) => {
+            // Object editor stays closed while the message editor is open.
+            window.set_selected_obj_id("".into());
+            window.set_selected_obj_name("".into());
+            window.set_selected_obj_type("".into());
+            window.set_obj_edit_attrs("".into());
+            window.set_obj_edit_services("".into());
+            window.set_has_selection(false);
+            if let Some(msg) = proj.messages.iter().find(|m| m.id == sel_msg) {
+                // Same is_reversed rule the canvas renderer uses: a message
+                // runs against its association when its source is the
+                // association's target.
+                let reversed = proj
+                    .associations
+                    .iter()
+                    .find(|a| a.id == msg.association_id)
+                    .is_some_and(|a| msg.source_object_id == a.target_id);
+                window.set_selected_msg_id(msg.id.clone().into());
+                window.set_msg_edit_service_name(msg.service_name.clone().into());
+                window.set_msg_edit_reversed(reversed);
+            } else {
+                // Stale id (deleted message): fall back to the cleared pane.
+                window.set_selected_msg_id("".into());
+                window.set_msg_edit_service_name("".into());
+                window.set_msg_edit_reversed(false);
+            }
+        }
     }
 }
 
