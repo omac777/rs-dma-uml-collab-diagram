@@ -861,6 +861,12 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
     window.set_canvas_objects(ModelRc::new(VecModel::from_slice(&objects)));
 
     // --- Associations (drawn BEFORE objects so they appear behind) ---
+    // Original "Sample Objects" spirit (see David's reference screenshot):
+    // each association's messages form one stack perpendicular to the line,
+    // centered on the association midpoint, 18px pitch (label height), earliest
+    // first. A yellow angle chip sits one pitch beyond the stack, on the same
+    // side as the earliest message.
+    let msg_spacing = 18.0_f64;
     let assocs: Vec<CanvasAssoc> = proj.associations.iter()
         .filter_map(|assoc| {
             let (src, tgt) = find_association_endpoints(proj, assoc)?;
@@ -871,6 +877,19 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
             let mid_x = (src.0 + tgt.0) / 2.0;
             let mid_y = (src.1 + tgt.1) / 2.0;
 
+            // Yellow chip placement (original formula): one pitch beyond the
+            // message stack, on the side of the first (earliest) message.
+            let n = proj.messages.iter().filter(|m| m.association_id == assoc.id).count() as f64;
+            let (chip_x, chip_y) = if length > 0.0 {
+                let perp_x = -dy / length;
+                let perp_y = dx / length;
+                let half_extent = ((n - 1.0) / 2.0) * msg_spacing;
+                let yellow_offset_mag = half_extent + msg_spacing;
+                (mid_x - perp_x * yellow_offset_mag, mid_y - perp_y * yellow_offset_mag)
+            } else {
+                (mid_x, mid_y)
+            };
+
             Some(CanvasAssoc {
                 id: assoc.id.clone().into(),
                 x: mid_x as f32,
@@ -878,60 +897,58 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selected_id: Option<&str>
                 len: length as f32,
                 angle: angle.to_degrees() as f32,
                 sel_state: 0,
+                angle_chip_x: chip_x as f32,
+                angle_chip_y: chip_y as f32,
             })
         }).collect();
     window.set_canvas_assocs(ModelRc::new(VecModel::from_slice(&assocs)));
 
-    // --- Messages (positioned along their association lines) ---
-    // Message stack (original "Sample Objects" spirit): ALL messages across
-    // all associations form ONE vertical stack, centered on the diagram's
-    // center of gravity. The earliest message is on top, the latest on the
-    // bottom. Each label is rotated along its own message direction, so
-    // arrows carry true direction.
-    let msgs: Vec<CanvasMsg> = {
-        // Diagram center of gravity = mean of all object positions.
-        // CanvasObject x/y are f32 (Slint floats); sum in f32 then widen.
-        let n_obj = objects.len() as f32;
-        let cg_x = if n_obj > 0.0 { objects.iter().map(|o| o.x).sum::<f32>() / n_obj } else { 400.0 };
-        let cg_y = if n_obj > 0.0 { objects.iter().map(|o| o.y).sum::<f32>() / n_obj } else { 300.0 };
-        let msg_total = proj.messages.len() as f64;
-        // Stack pitch: label height (18px) + an 18px gap, matching the
-        // original spacing constant so boxes never overlap or touch lines.
-        let spacing = 36.0;
-        // Compute the stack in f64; cast to f32 only when building CanvasMsg.
-        let cg_y_f64 = cg_y as f64;
-        let stack_top = cg_y_f64 - ((msg_total - 1.0) / 2.0) * spacing;
-        proj.messages.iter().enumerate()
-            .map(|(i, msg)| {
-                // Message direction comes from its association, when present.
-                let (angle, reversed) = match proj.associations.iter().find(|a| a.id == msg.association_id) {
-                    Some(assoc) => match find_association_endpoints(proj, assoc) {
-                        Some((src, tgt)) => {
-                            let dx = tgt.0 - src.0;
-                            let dy = tgt.1 - src.1;
-                            let base_angle = dy.atan2(dx);
-                            let is_reversed = msg.source_object_id == assoc.target_id;
-                            // True message direction: flipped when the message
-                            // runs against the association, so the label and its
-                            // arrow always point source -> target.
-                            let dir_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
-                            (dir_angle.to_degrees() as f32, is_reversed)
-                        }
-                        None => (0.0, false),
-                    },
-                    None => (0.0, false),
-                };
-                CanvasMsg {
-                    id: msg.id.clone().into(),
-                    seq: msg.sequence_number.clone().into(),
-                    svc: msg.service_name.clone().into(),
-                    x: cg_x,
-                    y: (stack_top + i as f64 * spacing) as f32,
-                    angle,
-                    reversed,
-                }
-            }).collect()
-    };
+    // --- Messages: perpendicular stack on each association line ---
+    // Each message sits at mid + perp * (index - (count-1)/2) * spacing,
+    // where perp is the unit normal of the association. The earliest message
+    // of an association is first along the stack. Each label rotates along
+    // its true message direction (flipped when the message runs against its
+    // association), exactly as the original Sample Objects render.
+    let msgs: Vec<CanvasMsg> = proj.messages.iter()
+        .filter_map(|msg| {
+            let assoc = proj.associations.iter().find(|a| a.id == msg.association_id)?;
+            let (src, tgt) = find_association_endpoints(proj, assoc)?;
+            let dx = tgt.0 - src.0;
+            let dy = tgt.1 - src.1;
+            let length = ((dx * dx) + (dy * dy)).sqrt();
+            if length == 0.0 {
+                return None;
+            }
+
+            let is_reversed = msg.source_object_id == assoc.target_id;
+            let base_angle = dy.atan2(dx);
+            let dir_angle = if is_reversed { base_angle + std::f64::consts::PI } else { base_angle };
+
+            // Index within this association's messages, in project order.
+            let msgs_on_assoc: Vec<&Message> = proj.messages.iter()
+                .filter(|m| m.association_id == msg.association_id)
+                .collect();
+            let msg_count = msgs_on_assoc.len() as f64;
+            let msg_index = msgs_on_assoc.iter().position(|m| m.id == msg.id).unwrap_or(0) as f64;
+
+            let mid_x = (src.0 + tgt.0) / 2.0;
+            let mid_y = (src.1 + tgt.1) / 2.0;
+            let center_offset = (msg_index - (msg_count - 1.0) / 2.0) * msg_spacing;
+            let perp_x = -dy / length;
+            let perp_y = dx / length;
+            let msg_x = mid_x + perp_x * center_offset;
+            let msg_y = mid_y + perp_y * center_offset;
+
+            Some(CanvasMsg {
+                id: msg.id.clone().into(),
+                seq: msg.sequence_number.clone().into(),
+                svc: msg.service_name.clone().into(),
+                x: msg_x as f32,
+                y: msg_y as f32,
+                angle: dir_angle.to_degrees() as f32,
+                reversed: is_reversed,
+            })
+        }).collect();
     window.set_canvas_msgs(ModelRc::new(VecModel::from_slice(&msgs)));
 
     println!("rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",

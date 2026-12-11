@@ -302,6 +302,49 @@ component AssociationLine inherits Rectangle {
     }
 }
 
+// Original "Sample Objects" yellow angle chip: shows the association angle in
+// degrees, rotated with the line. The Properties panel documents it ("Yellow
+// boxes show association angles"), so it is part of the intended render, not
+// debug cruft.
+component AngleChip inherits Rectangle {
+    in-out property <length> chip_x: 0px;
+    in-out property <length> chip_y: 0px;
+    in-out property <angle> chip_angle: 0deg;
+    in-out property <string> chip_text: "";
+
+    x: chip_x;
+    y: chip_y;
+    width: 0px;
+    height: 0px;
+    clip: false;
+
+    Rectangle {
+        transform-rotation: chip_angle;
+        Rectangle {
+            x: -50px;
+            y: -9px;
+            width: 100px;
+            height: 18px;
+            background: yellow;
+            border-width: 1px;
+            border-color: black;
+            Text {
+                x: 0px;
+                y: 0px;
+                width: 100px;
+                height: 18px;
+                color: black;
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: chip_text;
+            }
+        }
+    }
+}
+
 // Canvas item structs: consumed by the three ForEach loops in MainWindow.
 // One struct per canvas element kind; all fields come straight from the
 // project model, so nothing is silently dropped anymore.
@@ -326,6 +369,11 @@ struct CanvasAssoc {
     len: float,      // full association length
     angle: float,    // degrees
     sel_state: int,  // 0 = normal
+    // Original "Sample Objects" spirit: a yellow chip showing the association
+    // angle, placed one pitch beyond the message stack on the same side as the
+    // first (earliest) message. Documented in the Properties panel.
+    angle_chip_x: float,
+    angle_chip_y: float,
 }
 
 struct CanvasMsg {
@@ -887,6 +935,14 @@ export component MainWindow inherits Window {
                 association_line_clicked => { association_line_clicked(a.id); }
             }
 
+            // Yellow angle chips, one per association (original spirit).
+            for a[index] in canvas_assocs : AngleChip {
+                chip_x: a.angle_chip_x * 1px;
+                chip_y: a.angle_chip_y * 1px;
+                chip_angle: a.angle * 1deg;
+                chip_text: Math.round(a.angle) + " deg";
+            }
+
             for o[index] in canvas_objects : ObjectRect {
                 obj_id: o.id;
                 obj_name: o.name;
@@ -927,6 +983,7 @@ export component MainWindow inherits Window {
         Text { x: 15px; y: 85px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
         Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: #e0e0e0; }
         Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
+        Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Yellow boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
     }
 
     DuckTypeWizard {
