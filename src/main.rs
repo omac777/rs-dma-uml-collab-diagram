@@ -3,7 +3,7 @@
 
 slint::include_modules!();
 
-use rs_dma_lib::{RucdProject, ObjectInstantiation, Association, Message, RustType, RustField, RustService, RustEnum, rust_parser::ingest_rust_sources, io::{save_project, load_project}};
+use rs_dma_lib::{RucdProject, ObjectInstantiation, Association, Message, RustType, RustField, RustService, RustEnum, rust_parser::ingest_rust_sources, io::{save_project, load_project, save_project_by_name, project_path_from_name}};
 use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -183,71 +183,135 @@ fn main() {
         println!("rust-side: ✓ New project created");
     });
 
+    // Shared loader: installs a loaded project into all UI state. A struct
+    // bundles the state clones so the loader stays under clippy's argument
+    // limit and both Open paths (named file, file picker) share one impl.
+    struct LoadedState {
+        project: Rc<RefCell<RucdProject>>,
+        selected_obj_id: Rc<RefCell<Option<String>>>,
+        selected_msg_id: Rc<RefCell<Option<String>>>,
+        history: Rc<RefCell<rs_dma_lib::history::History>>,
+        ingested_types: Rc<RefCell<Vec<RustType>>>,
+        next_obj_num: Rc<RefCell<u32>>,
+        next_msg_num: Rc<RefCell<u32>>,
+        assoc_source_id: Rc<RefCell<Option<String>>>,
+        win: slint::Weak<MainWindow>,
+    }
+
+    impl LoadedState {
+        fn install(&self, path: &std::path::Path, loaded: RucdProject) {
+            let Some(win) = self.win.upgrade() else { return; };
+            *self.project.borrow_mut() = loaded;
+            *self.selected_obj_id.borrow_mut() = None;
+            *self.selected_msg_id.borrow_mut() = None;
+            *self.assoc_source_id.borrow_mut() = None;
+            self.history.borrow_mut().clear();
+            // Reseed counters above every loaded id so new
+            // objects/messages never collide with the file.
+            let (max_obj, max_msg) = {
+                let pr = self.project.borrow();
+                let mo = pr.objects.iter().filter_map(|o| o.id.strip_prefix("obj").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
+                let mm = pr.messages.iter().filter_map(|m| m.id.strip_prefix("msg_").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
+                (mo, mm)
+            };
+            *self.next_obj_num.borrow_mut() = max_obj + 1;
+            *self.next_msg_num.borrow_mut() = max_msg + 1;
+            // Ingested types live in the project, so they survive save/load.
+            *self.ingested_types.borrow_mut() = self.project.borrow().ingested_types.clone();
+            let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
+            win.set_project_name(filename.into());
+            win.set_diagram_file_name(filename.into());
+            render_all(&win, &self.project.borrow(), Selection::None);
+            println!("rust-side: \u{2713} Opened: {}", path.display());
+        }
+    }
+
     // === OPEN PROJECT ===
-    let proj2 = project.clone();
-    let sel2 = selected_obj_id.clone();
-    let sel_msg2 = selected_msg_id.clone();
-    let hist2 = history.clone();
-    let types2 = ingested_types.clone();
-    let next_obj2 = next_obj_num.clone();
-    let next_msg2 = next_msg_num.clone();
-    let assoc_src_open = assoc_source_id.clone();
-    let win2 = main_window.clone_strong();
+    // If the toolbar name field holds an existing <name>.rucd next to the
+    // executable, load it directly. Otherwise fall back to the file picker.
+    let open_state = LoadedState {
+        project: project.clone(),
+        selected_obj_id: selected_obj_id.clone(),
+        selected_msg_id: selected_msg_id.clone(),
+        history: history.clone(),
+        ingested_types: ingested_types.clone(),
+        next_obj_num: next_obj_num.clone(),
+        next_msg_num: next_msg_num.clone(),
+        assoc_source_id: assoc_source_id.clone(),
+        win: main_window.as_weak(),
+    };
+    let win_open = main_window.clone_strong();
     main_window.on_open_project(move || {
+        let name = win_open.get_diagram_file_name().trim().to_string();
+        if !name.is_empty() {
+            if let Ok(path) = project_path_from_name(&name) {
+                if path.exists() {
+                    match load_project(&path) {
+                        Ok(p) => { open_state.install(&path, p); return; }
+                        Err(e) => { println!("rust-side: \u{2717} Load failed: {}", e); return; }
+                    }
+                }
+            }
+        }
+        // Fallback: native file picker.
         let dialog = rfd::FileDialog::new()
             .add_filter("RUCD", &["rucd", "json"])
             .pick_file();
-        
         if let Some(path) = dialog {
             match load_project(&path) {
-                Ok(p) => {
-                    *proj2.borrow_mut() = p;
-                    *sel2.borrow_mut() = None;
-                    *sel_msg2.borrow_mut() = None;
-                    *assoc_src_open.borrow_mut() = None;
-                    hist2.borrow_mut().clear();
-                    // Reseed counters above every loaded id so new
-                    // objects/messages never collide with the file.
-                    let (max_obj, max_msg) = {
-                        let pr = proj2.borrow();
-                        let mo = pr.objects.iter().filter_map(|o| o.id.strip_prefix("obj").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
-                        let mm = pr.messages.iter().filter_map(|m| m.id.strip_prefix("msg_").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
-                        (mo, mm)
-                    };
-                    *next_obj2.borrow_mut() = max_obj + 1;
-                    *next_msg2.borrow_mut() = max_msg + 1;
-                    // Ingested types live in the project, so they survive save/load.
-                    *types2.borrow_mut() = proj2.borrow().ingested_types.clone();
-                    let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
-                    win2.set_project_name(filename.into());
-                    render_all(&win2, &proj2.borrow(), Selection::None);
-                    println!("rust-side: ✓ Opened: {}", path.display());
-                }
-                Err(e) => println!("rust-side: ✗ Load failed: {}", e),
+                Ok(p) => open_state.install(&path, p),
+                Err(e) => println!("rust-side: \u{2717} Load failed: {}", e),
             }
         }
     });
 
     // === SAVE PROJECT ===
-    let proj3 = project.clone();
+    // Writes <name>.rucd next to the executable using the toolbar name field
+    // (falls back to the project name when the field is empty). No dialog.
+    let proj_save = project.clone();
+    let win_save = main_window.clone_strong();
     main_window.on_save_project(move || {
+        let mut name = win_save.get_diagram_file_name().trim().to_string();
+        if name.is_empty() {
+            name = win_save.get_project_name().trim().to_string();
+        }
+        if name.is_empty() || name == "Untitled" {
+            println!("rust-side: \u{2717} Save skipped: type a diagram name in the toolbar field first");
+            return;
+        }
+        match save_project_by_name(&proj_save.borrow(), &name) {
+            Ok(path) => {
+                win_save.set_diagram_file_name(
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("diagram").into(),
+                );
+                println!("rust-side: \u{2713} Saved: {}", path.display());
+            }
+            Err(e) => println!("rust-side: \u{2717} Save failed: {}", e),
+        }
+    });
+
+    // === SAVE PROJECT AS... ===
+    // Native file dialog for choosing an arbitrary location, prefilled with
+    // the name typed in the toolbar.
+    let proj_saveas = project.clone();
+    let win_saveas = main_window.clone_strong();
+    main_window.on_save_project_as(move || {
+        let initial = win_saveas.get_diagram_file_name().trim().to_string();
+        let initial = if initial.is_empty() { "diagram".to_string() } else { initial };
         let dialog = rfd::FileDialog::new()
             .add_filter("RUCD", &["rucd"])
-            .set_file_name("diagram.rucd")
-            .pick_file();
-        
+            .set_file_name(format!("{}.rucd", initial))
+            .save_file();
+
         if let Some(path) = dialog {
-            let path = if path.extension().is_none() {
-                let mut p = path.clone();
-                p.set_extension("rucd");
-                p
-            } else {
-                path
-            };
-            
-            match save_project(&proj3.borrow(), &path) {
-                Ok(_) => println!("rust-side: ✓ Saved: {}", path.display()),
-                Err(e) => println!("rust-side: ✗ Save failed: {}", e),
+            match save_project(&proj_saveas.borrow(), &path) {
+                Ok(_) => {
+                    win_saveas.set_diagram_file_name(
+                        path.file_stem().and_then(|s| s.to_str()).unwrap_or("diagram").into(),
+                    );
+                    println!("rust-side: \u{2713} Saved: {}", path.display());
+                }
+                Err(e) => println!("rust-side: \u{2717} Save failed: {}", e),
             }
         }
     });

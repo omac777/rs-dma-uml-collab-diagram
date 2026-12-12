@@ -913,6 +913,7 @@ export component MainWindow inherits Window {
     callback new_project;
     callback open_project;
     callback save_project;
+    callback save_project_as;
     callback undo_action;
     callback redo_action;
     callback add_object;
@@ -972,6 +973,8 @@ export component MainWindow inherits Window {
     in-out property <[CanvasAssoc]> canvas_assocs: [];
     in-out property <[CanvasMsg]> canvas_msgs: [];
     in-out property <string> project_name: "";
+    // File name typed in the toolbar for Save / Open (e.g. "testumldiag12").
+    in-out property <string> diagram_file_name: "";
     in-out property <string> selected_obj_id: "";
     in-out property <string> selected_obj_name: "";
     in-out property <string> selected_obj_type: "";
@@ -1010,8 +1013,9 @@ export component MainWindow inherits Window {
             alignment: start;
 
             MenuButton { label: "New"; clicked => { new_project(); } }
-            MenuButton { label: "Open"; clicked => { open_project(); } }
             MenuButton { label: "Save"; clicked => { save_project(); } }
+            MenuButton { label: "Save As..."; clicked => { save_project_as(); } }
+            MenuButton { label: "Open"; clicked => { open_project(); } }
             MenuButton { label: "Undo"; clicked => { undo_action(); } }
             MenuButton { label: "Redo"; clicked => { redo_action(); } }
             MenuButton { label: "+Object"; clicked => { add_object(); } }
@@ -1020,6 +1024,31 @@ export component MainWindow inherits Window {
             MenuButton { label: "Layout"; clicked => { layout_objects(); } }
             MenuButton { label: "Ingest Rust"; clicked => { ingest_sources(); } }
             MenuButton { label: "Sample Objects"; clicked => { show_sample(); } }
+
+            // Diagram filename: type the name here (with or without the
+            // .rucd extension), then click Save or Open. Files are stored
+            // next to the executable so they survive restarts.
+            Rectangle {
+                width: 220px;
+                height: 30px;
+                background: white;
+                border-width: 1px;
+                border-color: #1976d2;
+                border-radius: 4px;
+
+                TextInput {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: parent.height - 8px;
+                    text <=> diagram_file_name;
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 13px;
+                    // Explicit dark fg: fluent picks white text in dark mode,
+                    // invisible on this white background.
+                    color: #212121;
+                }
+            }
         }
     }
     Rectangle { x: 0px; y: toolbar_height - 1px; width: root.width - properties_width; height: 1px; background: #cccccc; }
