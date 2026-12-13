@@ -54,12 +54,16 @@ fn install_titlebar_focus_hook() -> Rc<RefCell<Option<slint::Weak<MainWindow>>>>
         }
     }
 
-    // Selecting the winit backend explicitly is required to pass backend
-    // options; "winit" is also the default on desktop Linux.
-    let result = slint::BackendSelector::new()
-        .backend_name("winit".to_string())
-        .with_winit_custom_application_handler(FocusHandler { slot: slot.clone() })
-        .select();
+    // Passing a backend option requires naming the backend, and "winit" is
+    // already the desktop Linux default. An explicit SLINT_BACKEND still wins,
+    // because forcing a name here would make that env var silently inert; the
+    // handler is simply unused if it selects a non-winit backend.
+    let mut selector = slint::BackendSelector::new()
+        .with_winit_custom_application_handler(FocusHandler { slot: slot.clone() });
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        selector = selector.backend_name("winit".to_string());
+    }
+    let result = selector.select();
 
     // A failure here only means the frame cannot dim when unfocused.
     if let Err(err) = result {
@@ -1316,7 +1320,7 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     // Original "Sample Objects" spirit (see David's reference screenshot):
     // each association's messages form one stack perpendicular to the line,
     // centered on the association midpoint, 18px pitch (label height), earliest
-    // first. A yellow angle chip sits one pitch beyond the stack, on the same
+    // first. A cyan angle chip sits one pitch beyond the stack, on the same
     // side as the earliest message.
     let msg_spacing = 18.0_f64;
     let assocs: Vec<CanvasAssoc> = proj.associations.iter()
@@ -1336,8 +1340,8 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                 let perp_x = -dy / length;
                 let perp_y = dx / length;
                 let half_extent = ((n - 1.0) / 2.0) * msg_spacing;
-                let yellow_offset_mag = half_extent + msg_spacing;
-                (mid_x - perp_x * yellow_offset_mag, mid_y - perp_y * yellow_offset_mag)
+                let chip_offset_mag = half_extent + msg_spacing;
+                (mid_x - perp_x * chip_offset_mag, mid_y - perp_y * chip_offset_mag)
             } else {
                 (mid_x, mid_y)
             };
