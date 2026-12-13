@@ -1,6 +1,139 @@
+// Modus Vivendi Tritanopia palette.
+//
+// Every UI colour in this file goes through this global, so the whole editor
+// can be re-skinned in one place. Values are the authentic Emacs Modus
+// Vivendi Tritanopia palette (`modus-themes-vivendi-tritanopia-palette'),
+// which is tuned for tritanopia (blue-blind) colour vision: it avoids
+// red/green oppositions and instead separates meaning with cyan, blue,
+// magenta, gold and neutral grays over pure black.
+//
+// Semantic conventions used throughout the editor:
+//   - cyan  (#00d3d0) = selection / active affordance / association angles
+//   - blue  (#2fafff) = secondary accent, legacy selection states
+//   - magenta (#feacd0) = warning / error / conflict
+//   - gold  (#c0965b) = direction, i.e. a modifier on another meaning
+//   - white / gray    = structure, text, chrome
+export global Theme {
+    // ---- Backgrounds ----------------------------------------------------------
+    in-out property <color> bg_main: #000000;            // bg-main: canvas, inputs
+    in-out property <color> bg_dim: #1e1e1e;             // bg-dim: panels, bars
+    in-out property <color> bg_popup: #0c0c0c;           // bg-popup: dialog fill
+    in-out property <color> bg_hl_line: #2f3849;         // bg-hl-line: hover row
+    in-out property <color> bg_active: #535353;          // bg-active: pressed
+    in-out property <color> bg_inactive: #303030;        // bg-inactive: idle fill
+
+    // Accent-tinted fills (bg-*-intense / bg-*-subtle in Modus).
+    in-out property <color> bg_cyan_intense: #2266ae;    // bg-cyan-intense
+    in-out property <color> bg_cyan_subtle: #004065;     // bg-cyan-subtle
+    in-out property <color> bg_blue_intense: #1640b0;    // bg-blue-intense
+    in-out property <color> bg_magenta_intense: #7030af; // bg-magenta-intense
+
+    // ---- Foregrounds ----------------------------------------------------------
+    in-out property <color> fg_main: #ffffff;            // fg-main
+    in-out property <color> fg_secondary: #a0d7f2;       // fg-alt (labels, hints)
+    in-out property <color> fg_dim: #989898;             // fg-dim (muted text)
+    in-out property <color> fg_cyan: #00d3d0;            // cyan  (selection)
+    in-out property <color> fg_cyan_warmer: #4ae2ff;     // cyan-warmer (hover glow)
+    in-out property <color> fg_blue: #2fafff;            // blue
+    in-out property <color> fg_magenta: #feacd0;         // magenta (error)
+    in-out property <color> fg_gold: #c0965b;            // gold (direction)
+
+    // Text drawn on top of a bright accent fill. Modus pairs its bright
+    // accents with black text, which keeps contrast at WCAG AAA.
+    in-out property <color> fg_on_accent: #000000;       // = bg-main
+
+    // ---- Lines and borders ----------------------------------------------------
+    in-out property <color> border: #646464;             // border
+    in-out property <color> border_strong: #535353;      // bg-active (scrollbar thumb)
+    in-out property <color> border_active: #5f8fb4;      // border-mode-line-active
+
+    // ---- Window chrome (mode-line analogues, i.e. the titlebar) --------------
+    in-out property <color> bg_titlebar_active: #003c52;   // bg-mode-line-active
+    in-out property <color> border_titlebar_active: #5f8fb4;
+    in-out property <color> bg_titlebar_inactive: #2d2d2d; // bg-mode-line-inactive
+    in-out property <color> fg_titlebar_active: #ffffff;   // fg-main
+    in-out property <color> fg_titlebar_inactive: #969696; // fg-mode-line-inactive
+    in-out property <color> border_titlebar_inactive: #606060;
+    in-out property <color> fg_titlebar_info: #4fcfef;     // modeline-info
+
+    // Button glyphs / hover fill inside the custom title bar.
+    in-out property <color> titlebar_button_fg: #ffffff;
+    in-out property <color> titlebar_button_hover: #535353;  // bg-active
+    in-out property <color> titlebar_button_hover_inactive: #303030; // bg-inactive
+    in-out property <color> titlebar_close_hover: #9d1f1f;  // bg-red-intense
+
+    // ---- Buttons --------------------------------------------------------------
+    in-out property <color> bg_button: #303030;             // bg-inactive
+    in-out property <color> bg_button_primary: #1640b0;     // bg-blue-intense
+    in-out property <color> border_button_primary: #2fafff; // blue
+    in-out property <color> bg_selected: #2266ae;           // bg-cyan-intense
+
+    // ---- Diagram element fills ------------------------------------------------
+    // UML compartments. The old light theme used green/blue/orange; these are
+    // the Tritanopia-safe equivalents (cyan / blue / gold, all far apart in
+    // both hue and luminance for blue-blind vision).
+    in-out property <color> bg_object: #004065;            // bg-cyan-subtle (object body)
+    in-out property <color> bg_object_selected: #2266ae;   // bg-cyan-intense (selected)
+    in-out property <color> border_object_selected: #00d3d0; // cyan
+    in-out property <color> trait_class: #004065;          // bg-cyan-subtle (class)
+    in-out property <color> trait_trait: #1640b0;          // bg-blue-intense (trait)
+    in-out property <color> trait_enum: #7a6100;           // bg-yellow-intense (enum)
+    in-out property <color> trait_default: #303030;        // bg-inactive (plain)
+
+    // Message-label chips: sequence / service / direction.
+    in-out property <color> chip_seq: #00d3d0;             // cyan
+    in-out property <color> chip_service: #b6a0ff;         // magenta-cooler
+    in-out property <color> chip_direction: #c0965b;       // gold
+
+    // Association lines / angle chips.
+    in-out property <color> assoc_line: #76afbf;           // slate
+    in-out property <color> angle_chip: #00d3d0;         // cyan
+    in-out property <color> angle_text: #000000;         // bg-main
+}
+
 // Custom high-contrast button components (no std-widgets: the default fluent
-// style follows the OS color scheme and renders white text on the white
-// wizard dialog in dark mode).
+// style follows the OS color scheme and would fight this palette).
+
+// Wayland window-decoration (CSD) analogue for Emacs' modeline: a custom
+// title bar drawn in Slint, because Slint's native Wayland decoration comes
+// from sctk-adwaita and follows the *system* portal colour scheme rather than
+// this app's palette. Drawing it here keeps the frame scoped to RUCD.
+component TitleBarButton inherits Rectangle {
+    // The glyph as SVG path commands in a 10x10 view box.
+    in property <string> icon-commands: "";
+    in property <string> label: "";
+    in property <color> hover-background: Theme.titlebar_button_hover;
+    // A component root cannot reach `parent`, so the caller passes the bar
+    // height in. Buttons fill it so the hit area matches the visible bar.
+    in property <length> bar-height: 34px;
+    callback clicked;
+
+    width: 44px;
+    height: bar-height;
+    background: touch.has-hover ? root.hover-background : transparent;
+    // Softens the hover highlight, as a native decoration does.
+    animate background { duration: 150ms; }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    // Half-pixel offsets keep the 1px strokes on pixel boundaries.
+    Path {
+        x: (parent.width - 10px) / 2;
+        y: (parent.height - 10px) / 2;
+        width: 10px;
+        height: 10px;
+        commands: root.icon-commands;
+        stroke: Theme.titlebar_button_fg;
+        stroke-width: 1px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}
 
 // Custom button component for the toolbar to use the specific font
 component MenuButton inherits Rectangle {
@@ -10,9 +143,9 @@ component MenuButton inherits Rectangle {
     // Auto-size width based on text content + padding
     width: txt.preferred_width + 24px;
     height: 30px;
-    background: #fafafa;
+    background: Theme.bg_dim;
     border-width: 1px;
-    border-color: #d0d0d0;
+    border-color: Theme.border;
     border-radius: 4px;
 
     txt := Text {
@@ -26,7 +159,7 @@ component MenuButton inherits Rectangle {
         font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
-        color: #222222;
+        color: Theme.fg_main;
     }
 
     TouchArea {
@@ -34,8 +167,8 @@ component MenuButton inherits Rectangle {
     }
 }
 
-// High-contrast wizard navigation button. Explicit colors, independent of the
-// OS color scheme (the std fluent Button picks white text in dark mode).
+// High-contrast wizard navigation button. Explicit Theme colors, independent
+// of the OS color scheme, so it looks identical in either system setting.
 component WizardButton inherits Rectangle {
     in property <string> label: "";
     in property <bool> primary: false;
@@ -43,9 +176,9 @@ component WizardButton inherits Rectangle {
 
     width: txt.preferred_width + 28px;
     height: 32px;
-    background: primary ? #1976d2 : #e0e0e0;
+    background: primary ? Theme.bg_button_primary : Theme.bg_button;
     border-width: 1px;
-    border-color: primary ? #1565c0 : #bdbdbd;
+    border-color: primary ? Theme.border_button_primary : Theme.border;
     border-radius: 4px;
 
     txt := Text {
@@ -59,7 +192,7 @@ component WizardButton inherits Rectangle {
         font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
-        color: primary ? white : #212121;
+        color: primary ? Theme.fg_main : Theme.fg_secondary;
     }
 
     TouchArea {
@@ -99,7 +232,7 @@ component MessageLabel inherits Rectangle {
                 alignment: center;
 
                 Rectangle {
-                    background: #2196F3;
+                    background: Theme.chip_seq;
                     width: t1.preferred_width + 4px;
                     height: 18px;
                     visible: visible_msg;
@@ -108,14 +241,14 @@ component MessageLabel inherits Rectangle {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 12px;
                         font-weight: 400;
-                        color: white;
+                        color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
 
                 Rectangle {
-                    background: #7E57C2;
+                    background: Theme.chip_service;
                     width: t2.preferred_width + 4px;
                     height: 18px;
                     visible: visible_msg;
@@ -124,7 +257,7 @@ component MessageLabel inherits Rectangle {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 12px;
                         font-weight: 400;
-                        color: white;
+                        color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -135,7 +268,7 @@ component MessageLabel inherits Rectangle {
                     // The glyph flips (➔ / ⬅) so it always points along the
                     // true message direction, and the whole label rotates
                     // with the message.
-                    background: #FF9800;
+                    background: Theme.chip_direction;
                     width: t3.preferred_width + 4px;
                     height: 18px;
                     visible: visible_msg;
@@ -144,7 +277,7 @@ component MessageLabel inherits Rectangle {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 11px;
                         font-weight: 400;
-                        color: white;
+                        color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -199,21 +332,21 @@ component ObjectRect inherits Rectangle {
     // compartments so the Sample Objects boxes render pixel-identical to
     // the fixed-slot version.
     height: (visible_obj && has_comp) ? 34px + a_h + s_h + e_h : obj_h;
-    background: visible_obj ? #e3f2fd : transparent;
+    background: visible_obj ? Theme.bg_object : transparent;
     border-width: visible_obj ? ((is_selected || selection_state > 0) ? 4px : 2px) : 0px;
-    border-color: is_selected ? #1565c0 :
-                  selection_state == 1 ? #42a5f5 :
-                  selection_state == 2 ? #1976d2 :
-                  selection_state == 3 ? #66bb6a :
-                  selection_state == 4 ? #2e7d32 :
-                  #1976d2;
+    border-color: is_selected ? Theme.border_object_selected :
+                  selection_state == 1 ? Theme.fg_cyan :
+                  selection_state == 2 ? Theme.fg_blue :
+                  selection_state == 3 ? Theme.fg_cyan :
+                  selection_state == 4 ? Theme.fg_magenta :
+                  Theme.fg_blue;
     border-radius: 4px;
     clip: true;
 
-    Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
-    Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
-    Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
-    Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? #1565c0 : #1b5e20; border-radius: 6px; }
+    Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? Theme.bg_blue_intense : Theme.fg_magenta; border-radius: 6px; }
+    Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: -6px; width: 12px; height: 12px; background: selection_state == 2 ? Theme.bg_blue_intense : Theme.fg_magenta; border-radius: 6px; }
+    Rectangle { visible: selection_state == 2 || selection_state == 4; x: -6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? Theme.bg_blue_intense : Theme.fg_magenta; border-radius: 6px; }
+    Rectangle { visible: selection_state == 2 || selection_state == 4; x: root.width - 6px; y: root.height - 6px; width: 12px; height: 12px; background: selection_state == 2 ? Theme.bg_blue_intense : Theme.fg_magenta; border-radius: 6px; }
 
     // Name header compartment: identical style to the old single-name box.
     Rectangle {
@@ -231,7 +364,7 @@ component ObjectRect inherits Rectangle {
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 14px;
             font-weight: 400;
-            color: #0d47a1;
+            color: Theme.fg_cyan;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -247,7 +380,7 @@ component ObjectRect inherits Rectangle {
         width: root.width;
         height: root.height - 28px;
 
-        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: #1976d2; }
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.border; }
 
         VerticalLayout {
             x: 4px;
@@ -272,7 +405,7 @@ component ObjectRect inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #0d47a1;
+                color: Theme.fg_cyan;
             }
             if (svc_text != "") : Text {
                 width: parent.width;
@@ -281,7 +414,7 @@ component ObjectRect inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #0d47a1;
+                color: Theme.fg_cyan;
             }
             if (enum_text != "") : Text {
                 width: parent.width;
@@ -290,7 +423,7 @@ component ObjectRect inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #0d47a1;
+                color: Theme.fg_cyan;
             }
         }
 
@@ -358,9 +491,9 @@ component AssociationLine inherits Rectangle {
         y: 2px;
         width: assoc_len;
         height: 3px;
-        background: selection_state == 2 ? #d32f2f :
-                    selection_state == 1 ? #1976d2 :
-                    (visible_assoc ? #90a4ae : transparent);
+        background: selection_state == 2 ? Theme.fg_magenta :
+                    selection_state == 1 ? Theme.fg_cyan :
+                    (visible_assoc ? Theme.fg_dim : transparent);
         transform-rotation: assoc_angle;
     }
 
@@ -373,8 +506,8 @@ component AssociationLine inherits Rectangle {
     }
 }
 
-// Original "Sample Objects" yellow angle chip: shows the association angle in
-// degrees, rotated with the line. The Properties panel documents it ("Yellow
+// Original "Sample Objects" angle chip: shows the association angle in
+// degrees, rotated with the line. The Properties panel documents it ("Cyan
 // boxes show association angles"), so it is part of the intended render, not
 // debug cruft.
 component AngleChip inherits Rectangle {
@@ -396,15 +529,15 @@ component AngleChip inherits Rectangle {
             y: -9px;
             width: 100px;
             height: 18px;
-            background: yellow;
+            background: Theme.fg_cyan;
             border-width: 1px;
-            border-color: black;
+            border-color: Theme.fg_on_accent;
             Text {
                 x: 0px;
                 y: 0px;
                 width: 100px;
                 height: 18px;
-                color: black;
+                color: Theme.fg_on_accent;
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
@@ -440,7 +573,7 @@ struct CanvasAssoc {
     len: float,      // full association length
     angle: float,    // degrees
     sel_state: int,  // 0 = normal
-    // Original "Sample Objects" spirit: a yellow chip showing the association
+    // Original "Sample Objects" spirit: a cyan chip showing the association
     // angle, placed one pitch beyond the message stack on the same side as the
     // first (earliest) message. Documented in the Properties panel.
     angle_chip_x: float,
@@ -491,10 +624,16 @@ component DuckTypeWizard inherits Rectangle {
     // Pre-fill fields/services/enums from the selected ingested type.
     callback prefill_from_ingested(string);
 
+    // Fills the whole window so the frame (drawn after this, so it stays on
+    // top) remains draggable/closable while the wizard is modal. A component
+    // root has no `parent`, so MainWindow feeds the window size in here.
+    in property <length> host-width: 1200px;
+    in property <length> host-height: 750px;
+
     x: 0px;
     y: 0px;
-    width: 1200px;
-    height: 750px;
+    width: host-width;
+    height: host-height;
     background: rgba(0, 0, 0, 100);
     visible: visible_wizard;
 
@@ -504,9 +643,9 @@ component DuckTypeWizard inherits Rectangle {
         y: (parent.height - 400px) / 2;
         width: 500px;
         height: 400px;
-        background: white;
+        background: Theme.bg_main;
         border-width: 2px;
-        border-color: #1976d2;
+        border-color: Theme.fg_cyan;
         border-radius: 8px;
 
         // Title
@@ -517,7 +656,7 @@ component DuckTypeWizard inherits Rectangle {
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 18px;
             font-weight: 700;
-            color: #212121;
+            color: Theme.fg_main;
         }
 
         // Step 1: Type Selection/Input
@@ -535,7 +674,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 13px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Rectangle {
@@ -543,9 +682,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 25px;
                 width: 460px;
                 height: 120px;
-                background: #f5f5f5;
+                background: Theme.bg_dim;
                 border-width: 1px;
-                border-color: #bdbdbd;
+                border-color: Theme.border;
                 border-radius: 4px;
                 clip: true;
 
@@ -561,14 +700,14 @@ component DuckTypeWizard inherits Rectangle {
 
                     for tname[index] in ingested_types : Rectangle {
                         height: 28px;
-                        background: selected_ingested_type == tname && tname != "" ? #1976d2 : transparent;
+                        background: selected_ingested_type == tname && tname != "" ? Theme.bg_selected : transparent;
                         border-radius: 4px;
                         Text {
                             x: 10px;
                             y: 6px;
                             text: tname;
                             font-family: "Atkinson Hyperlegible Mono";
-                            color: selected_ingested_type == tname ? white : black;
+                            color: selected_ingested_type == tname ? Theme.fg_main : Theme.fg_secondary;
                             font-size: 13px;
                         }
                         TouchArea { clicked => { ingested_type_clicked(tname); } }
@@ -583,7 +722,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 13px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Rectangle {
@@ -591,9 +730,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 180px;
                 width: 460px;
                 height: 35px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -604,9 +743,9 @@ component DuckTypeWizard inherits Rectangle {
                     text <=> type_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
-                    // Explicit dark fg: the fluent style picks white text in
-                    // dark mode, invisible on the white input background.
-                    color: #212121;
+                    // Explicit fg so the OS color scheme cannot invert it against the
+                    // themed input background.
+                    color: Theme.fg_main;
                 }
             }
         }
@@ -626,7 +765,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 14px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Text {
@@ -636,7 +775,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
 
             Rectangle {
@@ -644,9 +783,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 55px;
                 width: 460px;
                 height: 100px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -654,7 +793,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
-                    color: #212121;
+                    color: Theme.fg_main;
                     text <=> fields_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -668,7 +807,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
         }
 
@@ -687,7 +826,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 14px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Text {
@@ -697,7 +836,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
 
             Rectangle {
@@ -705,9 +844,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 55px;
                 width: 460px;
                 height: 100px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -715,7 +854,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
-                    color: #212121;
+                    color: Theme.fg_main;
                     text <=> services_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -729,7 +868,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
         }
 
@@ -749,7 +888,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 14px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Text {
@@ -760,7 +899,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
                 wrap: word-wrap;
             }
 
@@ -769,9 +908,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 55px;
                 width: 460px;
                 height: 100px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -779,7 +918,7 @@ component DuckTypeWizard inherits Rectangle {
                     y: 10px;
                     width: 440px;
                     height: 80px;
-                    color: #212121;
+                    color: Theme.fg_main;
                     text <=> enums_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
@@ -793,7 +932,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
         }
 
@@ -812,7 +951,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 14px;
                 font-weight: 400;
-                color: #424242;
+                color: Theme.fg_secondary;
             }
 
             Text {
@@ -822,7 +961,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
 
             Text {
@@ -832,7 +971,7 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #757575;
+                color: Theme.fg_dim;
             }
 
             Rectangle {
@@ -840,9 +979,9 @@ component DuckTypeWizard inherits Rectangle {
                 y: 75px;
                 width: 460px;
                 height: 35px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -853,7 +992,7 @@ component DuckTypeWizard inherits Rectangle {
                     text <=> instantiation_name_input;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
-                    color: #212121;
+                    color: Theme.fg_main;
                 }
             }
 
@@ -864,14 +1003,14 @@ component DuckTypeWizard inherits Rectangle {
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
-                color: #d32f2f;
+                color: Theme.fg_magenta;
             }
         }
 
         // Navigation buttons
         // Custom WizardButton (not the std fluent Button): the fluent style
-        // follows the OS color scheme, so on a dark-mode desktop its text
-        // renders white-ish on this white dialog (invisible). This component
+        // follows the OS color scheme, so its text can end up the same
+        // luminance as the themed dialog fill (invisible). This component
         // pins bg/fg explicitly so contrast is guaranteed either way.
         WizardButton {
             x: 20px;
@@ -906,9 +1045,34 @@ component DuckTypeWizard inherits Rectangle {
 
 
 export component MainWindow inherits Window {
-    width: 1200px;
-    height: 750px;
+    // `preferred-*` sets the initial size; binding plain `width`/`height`
+    // together with `min-*` is a layout conflict, and a fixed size would also
+    // fight the user resizing the frameless window.
+    preferred-width: 1200px;
+    preferred-height: 750px;
     title: "Rust UML Collaboration Diagram Editor";
+
+    // Custom Wayland window chrome. Slint's native Wayland decoration is
+    // sctk-adwaita, which follows the freedesktop portal colour scheme, i.e. a
+    // system-wide setting. Going frameless and drawing the title bar here keeps
+    // the frame scoped to this app and matching the Tritanopia palette.
+    // `resize-border-width` lets the winit backend turn pointer presses near the
+    // window edge into `drag_resize_window()` calls, so edges stay resizable
+    // without hand-written resize strips.
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 6px;
+    // Paints the few pixel-gaps between the laid-out panels, and every edge
+    // outside the (unrounded) content, so no bright window chrome leaks through.
+    background: Theme.bg_dim;
+    min-width: 640px;
+    min-height: 400px;
+
+    // Set from Rust: the winit backend reports `WindowEvent::Focused`, which has
+    // no `.slint` builtin equivalent, and the title bar needs it to dim the
+    // inactive frame the way Emacs dims an inactive modeline.
+    in-out property <bool> window_active: true;
+
+    property <length> titlebar_height: 34px;
 
     callback new_project;
     callback open_project;
@@ -998,14 +1162,17 @@ export component MainWindow inherits Window {
 
     property <length> divider_width: 6px;
     property <length> scrollbar_size: 20px;
-    property <length> canvas_y: toolbar_height;
+    // The title bar occupies the top strip, so the toolbar starts below it and
+    // the canvas starts below the toolbar.
+    property <length> toolbar_y: titlebar_height;
+    property <length> canvas_y: titlebar_height + toolbar_height;
     property <length> canvas_width: root.width - properties_width - divider_width - scrollbar_size;
-    property <length> canvas_height: root.height - toolbar_height - scrollbar_size;
+    property <length> canvas_height: root.height - titlebar_height - toolbar_height - scrollbar_size;
 
     // Toolbar with custom font buttons
     Rectangle {
-        x: 0px; y: 0px; width: root.width - properties_width; height: toolbar_height;
-        background: #f5f5f5;
+        x: 0px; y: toolbar_y; width: root.width - properties_width; height: toolbar_height;
+        background: Theme.bg_dim;
 
         HorizontalLayout {
             padding: 10px;
@@ -1031,9 +1198,9 @@ export component MainWindow inherits Window {
             Rectangle {
                 width: 220px;
                 height: 30px;
-                background: white;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #1976d2;
+                border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
                 TextInput {
@@ -1044,21 +1211,21 @@ export component MainWindow inherits Window {
                     text <=> diagram_file_name;
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 13px;
-                    // Explicit dark fg: fluent picks white text in dark mode,
-                    // invisible on this white background.
-                    color: #212121;
+                    // Explicit fg: TextInput otherwise picks the platform colour
+                    // scheme's text, which is black and invisible here.
+                    color: Theme.fg_main;
                 }
             }
         }
     }
-    Rectangle { x: 0px; y: toolbar_height - 1px; width: root.width - properties_width; height: 1px; background: #cccccc; }
+    Rectangle { x: 0px; y: canvas_y - 1px; width: root.width - properties_width; height: 1px; background: Theme.border; }
 
     Rectangle {
         x: 0px; y: canvas_y; width: canvas_width; height: canvas_height;
-        background: #ffffff; border-width: 1px; border-color: #cccccc; clip: true;
+        background: Theme.bg_main; border-width: 1px; border-color: Theme.border; clip: true;
 
         Rectangle {
-            x: -scroll_x; y: -scroll_y; width: 2000px; height: 2000px; background: #fafafa;
+            x: -scroll_x; y: -scroll_y; width: 2000px; height: 2000px; background: Theme.bg_dim;
 
             // All objects, associations and messages render via ForEach over
             // the shared models. Z-order preserved: assocs behind objects,
@@ -1074,7 +1241,7 @@ export component MainWindow inherits Window {
                 association_line_clicked => { association_line_clicked(a.id); }
             }
 
-            // Yellow angle chips, one per association (original spirit).
+            // Cyan angle chips, one per association (original spirit).
             for a[index] in canvas_assocs : AngleChip {
                 chip_x: a.angle_chip_x * 1px;
                 chip_y: a.angle_chip_y * 1px;
@@ -1111,30 +1278,30 @@ export component MainWindow inherits Window {
         }
     }
 
-    Rectangle { x: 0px; y: canvas_y + canvas_height; width: canvas_width; height: scrollbar_size; background: #f5f5f5; border-width: 1px; border-color: #cccccc; Rectangle { x: 10px + scroll_x / 10; y: 2px; width: 150px; height: 16px; background: #bdbdbd; border-radius: 3px; } TouchArea { x: canvas_width / 2; width: canvas_width / 2; height: scrollbar_size; clicked => { scroll_x = (scroll_x + 100px).min(1800px); } } TouchArea { width: canvas_width / 2; height: scrollbar_size; clicked => { scroll_x = (scroll_x - 100px).max(0px); } } }
-    Rectangle { x: canvas_width; y: canvas_y; width: scrollbar_size; height: canvas_height; background: #f5f5f5; border-width: 1px; border-color: #cccccc; Rectangle { x: 2px; y: 10px + scroll_y / 10; width: 16px; height: 150px; background: #bdbdbd; border-radius: 3px; } TouchArea { x: scrollbar_size; y: canvas_height / 2; width: scrollbar_size; height: canvas_height / 2; clicked => { scroll_y = (scroll_y + 100px).min(1800px); } } TouchArea { x: scrollbar_size; height: canvas_height / 2; width: scrollbar_size; clicked => { scroll_y = (scroll_y - 100px).max(0px); } } }
-    Rectangle { x: canvas_width; y: toolbar_height; width: divider_width; height: canvas_height; background: #e0e0e0; }
+    Rectangle { x: 0px; y: canvas_y + canvas_height; width: canvas_width; height: scrollbar_size; background: Theme.bg_dim; border-width: 1px; border-color: Theme.border; Rectangle { x: 10px + scroll_x / 10; y: 2px; width: 150px; height: 16px; background: Theme.border_strong; border-radius: 3px; } TouchArea { x: canvas_width / 2; width: canvas_width / 2; height: scrollbar_size; clicked => { scroll_x = (scroll_x + 100px).min(1800px); } } TouchArea { width: canvas_width / 2; height: scrollbar_size; clicked => { scroll_x = (scroll_x - 100px).max(0px); } } }
+    Rectangle { x: canvas_width; y: canvas_y; width: scrollbar_size; height: canvas_height; background: Theme.bg_dim; border-width: 1px; border-color: Theme.border; Rectangle { x: 2px; y: 10px + scroll_y / 10; width: 16px; height: 150px; background: Theme.border_strong; border-radius: 3px; } TouchArea { x: scrollbar_size; y: canvas_height / 2; width: scrollbar_size; height: canvas_height / 2; clicked => { scroll_y = (scroll_y + 100px).min(1800px); } } TouchArea { x: scrollbar_size; height: canvas_height / 2; width: scrollbar_size; clicked => { scroll_y = (scroll_y - 100px).max(0px); } } }
+    Rectangle { x: canvas_width; y: canvas_y; width: divider_width; height: canvas_height; background: Theme.bg_dim; }
 
     Rectangle {
-        x: root.width - properties_width; y: toolbar_height; width: properties_width; height: root.height - toolbar_height;
-        background: #fafafa; border-width: 1px; border-color: #cccccc;
-        Text { x: 15px; y: 15px; text: "Properties"; font-family: "Atkinson Hyperlegible Mono"; font-size: 16px; font-weight: 700; color: #212121; }
+        x: root.width - properties_width; y: canvas_y; width: properties_width; height: root.height - canvas_y;
+        background: Theme.bg_dim; border-width: 1px; border-color: Theme.border;
+        Text { x: 15px; y: 15px; text: "Properties"; font-family: "Atkinson Hyperlegible Mono"; font-size: 16px; font-weight: 700; color: Theme.fg_main; }
         // T15: bind to the selected_obj_* properties render_all actually sets.
-        Text { x: 15px; y: 50px; text: "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
-        Text { x: 15px; y: 85px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: #424242; }
-        Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: #e0e0e0; }
-        Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
-        Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Yellow boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: #757575; }
+        Text { x: 15px; y: 50px; text: "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: Theme.fg_secondary; }
+        Text { x: 15px; y: 85px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: Theme.fg_secondary; }
+        Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: Theme.border; }
+        Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; }
+        Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Cyan boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; }
 
         // Properties-pane editors. `if` (not `visible:`) so a hidden editor
         // leaves the layout tree entirely (T17 lesson). Explicit colors are
         // pinned everywhere: the fluent style follows the OS color scheme and
-        // renders white text on the light backgrounds in dark mode.
+        // its default text colour can match the themed backgrounds.
         VerticalLayout {
             x: 15px;
             y: 190px;
             width: properties_width - 30px;
-            height: root.height - toolbar_height - 205px;
+            height: root.height - canvas_y - 205px;
             padding: 0px;
             spacing: 6px;
             alignment: start;
@@ -1142,9 +1309,9 @@ export component MainWindow inherits Window {
             // Message editor: shows when a message label was clicked.
             if (selected_msg_id != "") : Rectangle {
                 height: 300px;
-                background: #ffffff;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #d0d0d0;
+                border-color: Theme.border;
                 border-radius: 4px;
 
                 Text {
@@ -1153,7 +1320,7 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 13px;
                     font-weight: 700;
-                    color: #212121;
+                    color: Theme.fg_main;
                 }
 
                 Text {
@@ -1162,33 +1329,32 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 12px;
                     font-weight: 400;
-                    color: #424242;
+                    color: Theme.fg_secondary;
                 }
 
                 Rectangle {
                     x: 10px; y: 48px; width: 276px; height: 30px;
-                    background: white;
+                    background: Theme.bg_main;
                     border-width: 1px;
-                    border-color: #1976d2;
+                    border-color: Theme.fg_cyan;
                     border-radius: 4px;
                     TextInput {
                         x: 8px; y: 5px; width: 260px; height: 20px;
                         text <=> msg_edit_service_name;
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
-                        color: #212121;
+                        color: Theme.fg_main;
                     }
                 }
 
                 // Direction toggle. Custom chips (not std CheckBox/ComboBox):
-                // explicit colors keep contrast in both OS color schemes and
-                // avoid the fluent dark-mode white-on-white text.
+                // explicit Theme colors keep contrast regardless of the OS color scheme.
                 Rectangle {
                     x: 10px; y: 88px;
                     width: 136px; height: 28px;
-                    background: msg_edit_reversed ? #e0e0e0 : #1976d2;
+                    background: msg_edit_reversed ? Theme.bg_button : Theme.bg_selected;
                     border-width: 1px;
-                    border-color: msg_edit_reversed ? #bdbdbd : #1565c0;
+                    border-color: msg_edit_reversed ? Theme.border : Theme.border_object_selected;
                     border-radius: 4px;
                     Text {
                         x: 0px; y: 0px;
@@ -1198,7 +1364,7 @@ export component MainWindow inherits Window {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 12px;
                         font-weight: 400;
-                        color: msg_edit_reversed ? #212121 : white;
+                        color: msg_edit_reversed ? Theme.fg_secondary : Theme.fg_on_accent;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1207,9 +1373,9 @@ export component MainWindow inherits Window {
                 Rectangle {
                     x: 148px; y: 88px;
                     width: 138px; height: 28px;
-                    background: msg_edit_reversed ? #1976d2 : #e0e0e0;
+                    background: msg_edit_reversed ? Theme.bg_selected : Theme.bg_button;
                     border-width: 1px;
-                    border-color: msg_edit_reversed ? #1565c0 : #bdbdbd;
+                    border-color: msg_edit_reversed ? Theme.border_object_selected : Theme.border;
                     border-radius: 4px;
                     Text {
                         x: 0px; y: 0px;
@@ -1219,7 +1385,7 @@ export component MainWindow inherits Window {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 12px;
                         font-weight: 400;
-                        color: msg_edit_reversed ? white : #212121;
+                        color: msg_edit_reversed ? Theme.fg_on_accent : Theme.fg_secondary;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1236,7 +1402,7 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 12px;
                     font-weight: 400;
-                    color: #424242;
+                    color: Theme.fg_secondary;
                 }
                 Text {
                     x: 150px; y: 124px;
@@ -1244,7 +1410,7 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 12px;
                     font-weight: 400;
-                    color: #424242;
+                    color: Theme.fg_secondary;
                 }
 
                 // Custom displacement stepper (− value +). The default style
@@ -1254,9 +1420,9 @@ export component MainWindow inherits Window {
                 Rectangle {
                     x: 205px; y: 120px;
                     width: 82px; height: 28px;
-                    background: #ffffff;
+                    background: Theme.bg_main;
                     border-width: 1px;
-                    border-color: #1976d2;
+                    border-color: Theme.fg_cyan;
                     border-radius: 4px;
 
                     Text {
@@ -1265,7 +1431,7 @@ export component MainWindow inherits Window {
                         text: msg_edit_displacement;
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
-                        color: #212121;
+                        color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1277,7 +1443,7 @@ export component MainWindow inherits Window {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 15px;
                         font-weight: 700;
-                        color: #1976d2;
+                        color: Theme.fg_cyan;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1293,7 +1459,7 @@ export component MainWindow inherits Window {
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 15px;
                         font-weight: 700;
-                        color: #1976d2;
+                        color: Theme.fg_cyan;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1330,9 +1496,9 @@ export component MainWindow inherits Window {
             // message is selected (mutually exclusive with the message editor).
             if (selected_obj_id != "" && selected_msg_id == "") : Rectangle {
                 height: 250px;
-                background: #ffffff;
+                background: Theme.bg_main;
                 border-width: 1px;
-                border-color: #d0d0d0;
+                border-color: Theme.border;
                 border-radius: 4px;
 
                 Text {
@@ -1341,7 +1507,7 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 13px;
                     font-weight: 700;
-                    color: #212121;
+                    color: Theme.fg_main;
                 }
 
                 Text {
@@ -1350,21 +1516,21 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 12px;
                     font-weight: 400;
-                    color: #424242;
+                    color: Theme.fg_secondary;
                 }
 
                 Rectangle {
                     x: 10px; y: 48px; width: 276px; height: 56px;
-                    background: white;
+                    background: Theme.bg_main;
                     border-width: 1px;
-                    border-color: #1976d2;
+                    border-color: Theme.fg_cyan;
                     border-radius: 4px;
                     TextInput {
                         x: 8px; y: 6px; width: 260px; height: 44px;
                         text <=> obj_edit_attrs;
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
-                        color: #212121;
+                        color: Theme.fg_main;
                     }
                 }
 
@@ -1374,21 +1540,21 @@ export component MainWindow inherits Window {
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 12px;
                     font-weight: 400;
-                    color: #424242;
+                    color: Theme.fg_secondary;
                 }
 
                 Rectangle {
                     x: 10px; y: 130px; width: 276px; height: 56px;
-                    background: white;
+                    background: Theme.bg_main;
                     border-width: 1px;
-                    border-color: #1976d2;
+                    border-color: Theme.fg_cyan;
                     border-radius: 4px;
                     TextInput {
                         x: 8px; y: 6px; width: 260px; height: 44px;
                         text <=> obj_edit_services;
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
-                        color: #212121;
+                        color: Theme.fg_main;
                     }
                 }
 
@@ -1403,6 +1569,8 @@ export component MainWindow inherits Window {
     }
 
     DuckTypeWizard {
+        host-width: root.width;
+        host-height: root.height;
         visible_wizard: show_type_dialog;
         current_step <=> dialog_current_step;
         type_input <=> dialog_type_input;
@@ -1424,4 +1592,133 @@ export component MainWindow inherits Window {
 
     property <string> dialog_internal_type: "";
 
+    // === Custom title bar (Wayland CSD) ======================================
+    // Declared last so it paints above every other layer, including the modal
+    // DuckTypeWizard: with no native frame this bar is the only way to move,
+    // minimise or close the window, so it must never be covered.
+    tb := Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: titlebar_height;
+        // Active/inactive split mirrors an Emacs active vs inactive modeline.
+        background: window_active ? Theme.bg_titlebar_active : Theme.bg_titlebar_inactive;
+        // Screen readers get the same hint they would from a native decoration.
+        accessible-role: window-title-bar;
+        accessible-label: root.title;
+
+        // Rectangle only supports a uniform border, so the underline separating
+        // the frame from the toolbar is its own 1px strip.
+        Rectangle {
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: window_active ? Theme.border_titlebar_active
+                                      : Theme.border_titlebar_inactive;
+        }
+
+        // The whole bar is a drag handle; buttons below it are hit-tested first
+        // because they are declared after the move area.
+        WindowMoveArea {
+            // Double-click to maximise/restore, like a native title bar.
+            TouchArea {
+                double-clicked => { root.maximized = !root.maximized; }
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 0px;
+                spacing: 8px;
+                // Left stretch-default (no `alignment: start`): the empty
+                // spacer Rectangle below only absorbs slack when the layout
+                // stretches, which is what pushes the buttons to the right.
+
+                // App identity: a 16px swatch in the selection accent, since
+                // Wayland gives us no taskbar icon to render here.
+                Rectangle {
+                    width: 16px; height: 16px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 3px;
+                    background: Theme.fg_cyan;
+                    // The editor's initialism, in the black used for text on
+                    // Modus' bright accents.
+                    Text {
+                        text: "R";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: Theme.fg_on_accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: root.title;
+                    font-family: "Atkinson Hyperlegible Mono";
+                    font-size: 13px;
+                    font-weight: 400;
+                    vertical-alignment: center;
+                    color: window_active ? Theme.fg_titlebar_active
+                                         : Theme.fg_titlebar_inactive;
+                    overflow: elide;
+                }
+
+                // Project / file indicator, modeline-info colour.
+                Rectangle {
+                    visible: project_name != "";
+                    width: proj_txt.preferred_width + 12px;
+                    height: 20px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 3px;
+                    background: window_active ? Theme.bg_dim : Theme.bg_titlebar_inactive;
+                    border-width: 1px;
+                    border-color: window_active ? Theme.border_titlebar_active
+                                                : Theme.border_titlebar_inactive;
+                    proj_txt := Text {
+                        x: 6px; y: 0px;
+                        width: parent.width - 12px;
+                        text: project_name;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 11px;
+                        font-weight: 400;
+                        vertical-alignment: center;
+                        color: Theme.fg_titlebar_info;
+                        overflow: elide;
+                    }
+                }
+
+                // Spacer: pushes the window buttons to the right edge.
+                Rectangle { }
+
+                TitleBarButton {
+                    label: "Minimize";
+                    bar-height: root.titlebar_height;
+                    // Single horizontal stroke.
+                    icon-commands: "M 0.5 5.5 L 9.5 5.5";
+                    hover-background: window_active ? Theme.titlebar_button_hover
+                                                    : Theme.titlebar_button_hover_inactive;
+                    clicked => { root.minimized = true; }
+                }
+
+                TitleBarButton {
+                    label: root.maximized ? "Restore" : "Maximize";
+                    bar-height: root.titlebar_height;
+                    icon-commands: root.maximized
+                        ? "M 0.5 3.5 L 6.5 3.5 L 6.5 9.5 L 0.5 9.5 Z M 2.5 3.5 L 2.5 0.5 L 9.5 0.5 L 9.5 7.5 L 6.5 7.5"
+                        : "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z";
+                    hover-background: window_active ? Theme.titlebar_button_hover
+                                                    : Theme.titlebar_button_hover_inactive;
+                    clicked => { root.maximized = !root.maximized; }
+                }
+
+                TitleBarButton {
+                    label: "Close";
+                    bar-height: root.titlebar_height;
+                    icon-commands: "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5";
+                    hover-background: Theme.titlebar_close_hover;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+    }
 }

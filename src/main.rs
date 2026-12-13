@@ -8,6 +8,67 @@ use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Installs the winit event hooks needed by the custom title bar.
+///
+/// Slint's `.slint` `Window` has no active/focused property exposed to the UI
+/// (the winit backend tracks it internally), so the frame's active-vs-inactive
+/// look is driven from here instead: `WindowEvent::Focused` is intercepted
+/// before Slint sees it and mirrored onto the `window_active` property.
+///
+/// The backend has to be selected before any component exists, so the handler
+/// cannot own the window directly: it reads a weak handle out of `slot`, which
+/// `main` fills in right after constructing the window.
+///
+/// Returns a no-op slot when the winit backend cannot be selected (for example
+/// on a host with no display): the title bar then simply keeps its active look
+/// instead of the editor failing to start.
+fn install_titlebar_focus_hook() -> Rc<RefCell<Option<slint::Weak<MainWindow>>>> {
+    use slint::winit_030::{CustomApplicationHandler, EventResult, winit};
+
+    let slot = Rc::new(RefCell::new(None::<slint::Weak<MainWindow>>));
+
+    struct FocusHandler {
+        slot: Rc<RefCell<Option<slint::Weak<MainWindow>>>>,
+    }
+
+    impl CustomApplicationHandler for FocusHandler {
+        fn window_event(
+            &mut self,
+            _event_loop: &winit::event_loop::ActiveEventLoop,
+            _window_id: winit::window::WindowId,
+            _winit_window: Option<&winit::window::Window>,
+            _slint_window: Option<&slint::Window>,
+            event: &winit::event::WindowEvent,
+        ) -> EventResult {
+            let winit::event::WindowEvent::Focused(focused) = event else {
+                // Always let Slint handle every other event as usual.
+                return EventResult::Propagate;
+            };
+            // `Weak` is `Clone` but not `Copy`, so read a copy out rather than
+            // taking the slot, which would lose the handle after one event.
+            let weak = self.slot.borrow().clone();
+            if let Some(win) = weak.and_then(|weak| weak.upgrade()) {
+                win.set_window_active(*focused);
+            }
+            EventResult::Propagate
+        }
+    }
+
+    // Selecting the winit backend explicitly is required to pass backend
+    // options; "winit" is also the default on desktop Linux.
+    let result = slint::BackendSelector::new()
+        .backend_name("winit".to_string())
+        .with_winit_custom_application_handler(FocusHandler { slot: slot.clone() })
+        .select();
+
+    // A failure here only means the frame cannot dim when unfocused.
+    if let Err(err) = result {
+        println!("rust-side: warning: could not install window focus hook: {err}");
+    }
+
+    slot
+}
+
 /// What the user has selected on the canvas. Object and message selection
 /// are mutually exclusive: the Properties pane shows the matching editor
 /// (slint-ui gates the message editor on selected_msg_id and the object
@@ -144,9 +205,21 @@ fn move_message_by_displacement(
 fn main() {
     println!("rust-side: Rust UML Collaboration Diagram Editor v0.2");
     println!("rust-side: Features: Selection | Editing | Associations | Directory Import");
-    
+
+    // Wayland uses the app id to match the window to its desktop entry, which is
+    // how the compositor shows the right icon in the taskbar and window list.
+    // Must be set before the window exists.
+    let _ = slint::set_xdg_app_id("org.rucd.Editor");
+
+    // Selects the winit backend and installs the focus hook; must run before
+    // the component is created.
+    let focus_slot = install_titlebar_focus_hook();
+
     let main_window = MainWindow::new().expect("Failed to create window");
-    
+
+    // Hand the window to the hook so focus changes can reach `window_active`.
+    *focus_slot.borrow_mut() = Some(main_window.as_weak());
+
     // Application state
     let project = Rc::new(RefCell::new(RucdProject::new("Untitled")));
     let history = Rc::new(RefCell::new(rs_dma_lib::history::History::new()));

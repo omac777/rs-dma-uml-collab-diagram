@@ -6,7 +6,11 @@ description = "A native Linux GUI application for creating Rust UML Collaboratio
 authors = ["David Marceau <uticdmarceau2007@yahoo.ca>"]
 
 [dependencies]
-slint = { git = "https://github.com/slint-ui/slint.git", branch = "master" }
+# `unstable-winit-030` exposes the winit re-exports plus `CustomApplicationHandler`,
+# which the custom title bar uses to observe window focus (Slint has no .slint
+# property for it). It is an unstable opt-in on purpose, so it is the one place
+# that has to be revisited when Slint is bumped.
+slint = { git = "https://github.com/slint-ui/slint.git", branch = "master", features = ["unstable-winit-030"] }
 rs-dma-lib = { path = "../rs-dma-lib" }
 rfd = "0.15"
 
