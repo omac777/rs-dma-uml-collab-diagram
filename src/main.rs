@@ -918,6 +918,11 @@ fn main() {
     // has to stay visibly highlighted so "which one" is never a guess.
     let selected_assoc_id = Rc::new(RefCell::new(None::<String>));
     let ingested_types = Rc::new(RefCell::new(Vec::<RustType>::new()));
+    // The file this session belongs to, once opened or saved-as. Save writes here
+    // rather than re-deriving a path from the name field: a file opened from
+    // ~/notes must not have its edits written to a same-named file elsewhere, and
+    // the log must not report "Saved" for a path the user never chose.
+    let current_path = Rc::new(RefCell::new(None::<std::path::PathBuf>));
     // Monotonic counters: never reused, reseeded on Open so loaded
     // projects cannot collide with freshly created ids.
     let next_obj_num = Rc::new(RefCell::new(1u32));
@@ -934,9 +939,13 @@ fn main() {
     let next_obj1 = next_obj_num.clone();
     let next_msg1 = next_msg_num.clone();
     let sel_assoc1 = selected_assoc_id.clone();
+    let path1 = current_path.clone();
     let win1 = main_window.clone_strong();
     main_window.on_new_project(move || {
         *proj1.borrow_mut() = RucdProject::new("Untitled");
+        // A new diagram has no file yet. Keeping the old path would make the next
+        // Save overwrite the file just abandoned.
+        *path1.borrow_mut() = None;
         *sel1.borrow_mut() = None;
         *sel_msg1.borrow_mut() = None;
         *sel_assoc1.borrow_mut() = None;
@@ -967,6 +976,7 @@ fn main() {
         next_msg_num: Rc<RefCell<u32>>,
         assoc_source_id: Rc<RefCell<Option<String>>>,
         selected_assoc_id: Rc<RefCell<Option<String>>>,
+        current_path: Rc<RefCell<Option<std::path::PathBuf>>>,
         win: slint::Weak<MainWindow>,
     }
 
@@ -1010,6 +1020,9 @@ fn main() {
             *self.next_msg_num.borrow_mut() = max_msg + 1;
             // Ingested types live in the project, so they survive save/load.
             *self.ingested_types.borrow_mut() = self.project.borrow().ingested_types.clone();
+            // Remember which file this is, so Save returns to it instead of
+            // inventing a same-named file next to the executable.
+            *self.current_path.borrow_mut() = Some(path.to_path_buf());
             let filename = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1036,6 +1049,7 @@ fn main() {
         next_msg_num: next_msg_num.clone(),
         assoc_source_id: assoc_source_id.clone(),
         selected_assoc_id: selected_assoc_id.clone(),
+        current_path: current_path.clone(),
         win: main_window.as_weak(),
     };
     if let Some(arg) = std::env::args().nth(1) {
@@ -1072,6 +1086,7 @@ fn main() {
         next_msg_num: next_msg_num.clone(),
         assoc_source_id: assoc_source_id.clone(),
         selected_assoc_id: selected_assoc_id.clone(),
+        current_path: current_path.clone(),
         win: main_window.as_weak(),
     };
     let win_open = main_window.clone_strong();
@@ -1106,23 +1121,36 @@ fn main() {
     });
 
     // === SAVE PROJECT ===
-    // Writes <name>.rucd next to the executable using the toolbar name field
-    // (falls back to the project name when the field is empty). No dialog.
+    // Saves to the file this session came from. Only when there is no such file
+    // (a New diagram that has never been written) does it fall back to
+    // `<name>.rucd` next to the executable, using the toolbar name field and
+    // then the project name. No dialog.
     let proj_save = project.clone();
+    let path_save = current_path.clone();
     let win_save = main_window.clone_strong();
     main_window.on_save_project(move || {
-        let mut name = win_save.get_diagram_file_name().trim().to_string();
-        if name.is_empty() {
-            name = win_save.get_project_name().trim().to_string();
-        }
-        if name.is_empty() || name == "Untitled" {
-            println!(
-                "rust-side: \u{2717} Save skipped: type a diagram name in the toolbar field first"
-            );
-            return;
-        }
-        match save_project_by_name(&proj_save.borrow(), &name) {
+        let target = path_save.borrow().clone();
+        let result = match target {
+            Some(path) => save_project(&proj_save.borrow(), &path),
+            None => {
+                let mut name = win_save.get_diagram_file_name().trim().to_string();
+                if name.is_empty() {
+                    name = win_save.get_project_name().trim().to_string();
+                }
+                if name.is_empty() || name == "Untitled" {
+                    println!(
+                        "rust-side: \u{2717} Save skipped: type a diagram name in the toolbar field first"
+                    );
+                    return;
+                }
+                save_project_by_name(&proj_save.borrow(), &name)
+            }
+        };
+        match result {
             Ok(path) => {
+                // From now on this is the session's file, so a later Save stays put
+                // even if the name field is edited.
+                *path_save.borrow_mut() = Some(path.clone());
                 win_save.set_diagram_file_name(
                     path.file_stem()
                         .and_then(|s| s.to_str())
@@ -1139,6 +1167,7 @@ fn main() {
     // Native file dialog for choosing an arbitrary location, prefilled with
     // the name typed in the toolbar.
     let proj_saveas = project.clone();
+    let path_saveas = current_path.clone();
     let win_saveas = main_window.clone_strong();
     main_window.on_save_project_as(move || {
         let initial = win_saveas.get_diagram_file_name().trim().to_string();
@@ -1154,7 +1183,10 @@ fn main() {
 
         if let Some(path) = dialog {
             match save_project(&proj_saveas.borrow(), &path) {
-                Ok(_) => {
+                Ok(saved) => {
+                    // Save As re-homes the session: subsequent Saves go to the
+                    // chosen file, not the one originally opened.
+                    *path_saveas.borrow_mut() = Some(saved);
                     win_saveas.set_diagram_file_name(
                         path.file_stem()
                             .and_then(|s| s.to_str())
@@ -2818,18 +2850,33 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     // fields start cleared so no branch can leave a stage on screen for a message
     // that is no longer selected. Only Selection::Message below fills them.
     window.set_project_trace_line(project_trace_line_for(proj).into());
-    window.set_msg_edit_sequence_id("".into());
-    window.set_msg_trace_line("".into());
-    window.set_msg_trace_history("".into());
-    window.set_msg_trace_next_label("".into());
-    window.set_msg_edit_next_value("".into());
-    window.set_msg_trace_next_field(0);
-    window.set_msg_edit_source("".into());
-    window.set_msg_edit_design_ref("".into());
-    window.set_msg_edit_test_ref("".into());
-    window.set_msg_edit_rationale("".into());
-    window.set_msg_edit_owner("".into());
-    window.set_msg_edit_status("".into());
+    // When this render is a refresh of the message already being edited, the Message
+    // branch below writes every one of these fields again from the model. Clearing
+    // them first drives each two-way-bound TextInput through an empty value, which
+    // Slint reads as external text: the caret jumps and the field's undo history is
+    // dropped mid-typing. So skip the clears only on that refill path, and let the
+    // branch supply the values.
+    let refills_message =
+        matches!(selection, Selection::Message(sel) if proj.messages.iter().any(|m| m.id == sel));
+    if !refills_message {
+        window.set_msg_edit_sequence_id("".into());
+        window.set_msg_trace_line("".into());
+        window.set_msg_trace_history("".into());
+        window.set_msg_trace_next_label("".into());
+        window.set_msg_edit_next_value("".into());
+        window.set_msg_trace_next_field(0);
+        window.set_msg_edit_source("".into());
+        window.set_msg_edit_design_ref("".into());
+        window.set_msg_edit_test_ref("".into());
+        window.set_msg_edit_rationale("".into());
+        window.set_msg_edit_owner("".into());
+        window.set_msg_edit_status("".into());
+    }
+    // The rejection banner is about one edit attempt, not about the diagram. Without
+    // this reset it survives into every later selection, because the note line only
+    // checks that *a* message is selected, so a stale "Rejected id" would sit under
+    // an unrelated requirement. Rejection paths set it again after this call.
+    window.set_trace_disclaimer("Derived stage, not an appraisal".into());
     match selection {
         Selection::None => {
             window.set_selected_obj_id("".into());

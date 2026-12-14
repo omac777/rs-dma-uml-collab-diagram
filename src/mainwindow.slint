@@ -1249,6 +1249,15 @@ export component MainWindow inherits Window {
     in-out property <int> msg_trace_next_field: 0;
     // Reveal the remaining RTM columns. Off by default: most edits are one field.
     in-out property <bool> trace_show_all: false;
+    // Both this notch and the disclosure above are per-selection intent, not project
+    // state. Rust re-renders without touching selected_msg_id when you Apply, and a
+    // `changed` block only fires on a real change, so the panel keeps its settings
+    // across edits to the same requirement but cannot carry "move by 7" from one
+    // requirement to the next.
+    changed selected_msg_id => {
+        trace_show_all = false;
+        msg_edit_displacement = 1;
+    }
     in-out property <string> msg_edit_source: "";
     in-out property <string> msg_edit_design_ref: "";
     in-out property <string> msg_edit_test_ref: "";
