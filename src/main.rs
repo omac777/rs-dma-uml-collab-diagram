@@ -1492,9 +1492,23 @@ fn main() {
                 msg_place(&assoc_id);
             }
             Err(reason) => {
-                msg_window.set_creating_message(true);
-                println!("rust-side: \u{2192} Message mode: {}", reason);
-                render_all(&msg_window, &msg_proj.borrow(), Selection::None);
+                if msg_window.get_creating_message() {
+                    // Already armed and still no resolvable target: pressing
+                    // Message again cancels. Without this the mode could only be
+                    // left by creating a message, so a mis-click trapped the
+                    // user with every line highlighted.
+                    msg_window.set_creating_message(false);
+                    // Keep state and pixels agreeing: rendering Selection::None
+                    // while a line id was still stored would leave the model
+                    // claiming a highlight the canvas does not show.
+                    *msg_sel_assoc.borrow_mut() = None;
+                    println!("rust-side: \u{2717} Message mode cancelled");
+                    render_all(&msg_window, &msg_proj.borrow(), Selection::None);
+                } else {
+                    msg_window.set_creating_message(true);
+                    println!("rust-side: \u{2192} Message mode: {}", reason);
+                    render_all(&msg_window, &msg_proj.borrow(), Selection::None);
+                }
             }
         }
     });
@@ -1699,7 +1713,9 @@ fn create_message_on(
             target_object_id: target_id,
         };
         proj_mut.messages.push(new_msg.clone());
-        println!("rust-side: \u{2713} Message created: {} \u{2192} {}", seq_num, service_name);
+        // The association id is in the line on purpose: "my message went on the
+        // wrong line" is only diagnosable if the log says which line it chose.
+        println!("rust-side: \u{2713} Message created: {} \u{2192} {} on {}", seq_num, service_name, assoc_id);
         Some((id, new_msg))
     }?;
     hist.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(msg_id.1));
