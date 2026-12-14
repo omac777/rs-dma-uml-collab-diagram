@@ -176,13 +176,19 @@ component MenuButton inherits Rectangle {
 component WizardButton inherits Rectangle {
     in property <string> label: "";
     in property <bool> primary: false;
+    /// Destructive action styling. Kept as a flag rather than a new component so
+    /// every button in the editor stays one widget; the point of the colour is
+    /// that a delete never looks like an apply.
+    in property <bool> danger: false;
     callback clicked;
 
     width: txt.preferred_width + 28px;
     height: 32px;
-    background: primary ? Theme.bg_button_primary : Theme.bg_button;
+    background: danger ? Theme.bg_popup : (primary ? Theme.bg_button_primary : Theme.bg_button);
     border-width: 1px;
-    border-color: primary ? Theme.border_button_primary : Theme.border;
+    border-color: danger
+        ? Theme.fg_magenta
+        : (primary ? Theme.border_button_primary : Theme.border);
     border-radius: 4px;
 
     txt := Text {
@@ -196,7 +202,9 @@ component WizardButton inherits Rectangle {
         font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
-        color: primary ? Theme.fg_main : Theme.fg_secondary;
+        color: danger
+            ? Theme.fg_magenta
+            : (primary ? Theme.fg_main : Theme.fg_secondary);
     }
 
     TouchArea {
@@ -727,8 +735,20 @@ component DuckTypeWizard inherits Rectangle {
         }
 
         // Step 1: Type Selection/Input
-        Rectangle {
-            visible: current_step == 0;
+        //
+        // Each step is an `if` block rather than a `visible` Rectangle so its
+        // TextInput is created when the step is entered. `init` can then take
+        // focus once, which is what makes "land on the step and start typing"
+        // work; a `visible` toggle would leave the input alive but unfocused
+        // after the first visit.
+        //
+        // `visible_wizard` is part of every condition for the same reason: the
+        // component is built at startup with the dialog closed, so step 0 would
+        // otherwise be created and focused once, long before it is shown, and
+        // re-opening the wizard at step 0 would land on an unfocused field.
+        // Including it means opening the wizard (re)creates the step and takes
+        // focus, and closing it tears the inputs down again.
+        if current_step == 0 && visible_wizard : Rectangle {
             x: 20px;
             y: 60px;
             width: 460px;
@@ -802,7 +822,7 @@ component DuckTypeWizard inherits Rectangle {
                 border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
-                TextInput {
+                type_edit := TextInput {
                     x: 10px;
                     y: 8px;
                     width: 440px;
@@ -816,11 +836,11 @@ component DuckTypeWizard inherits Rectangle {
                     color: Theme.fg_main;
                 }
             }
+            init => { type_edit.focus(); }
         }
 
         // Step 2: Fields Input
-        Rectangle {
-            visible: current_step == 1;
+        if current_step == 1 && visible_wizard : Rectangle {
             x: 20px;
             y: 60px;
             width: 460px;
@@ -856,7 +876,7 @@ component DuckTypeWizard inherits Rectangle {
                 border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
-                TextInput {
+                fields_edit := TextInput {
                     x: 10px;
                     y: 10px;
                     width: 440px;
@@ -868,6 +888,7 @@ component DuckTypeWizard inherits Rectangle {
                     font-size: 14px;
                 }
             }
+            init => { fields_edit.focus(); }
 
             Text {
                 x: 0px;
@@ -881,8 +902,7 @@ component DuckTypeWizard inherits Rectangle {
         }
 
         // Step 3: Services Input
-        Rectangle {
-            visible: current_step == 2;
+        if current_step == 2 && visible_wizard : Rectangle {
             x: 20px;
             y: 60px;
             width: 460px;
@@ -918,7 +938,7 @@ component DuckTypeWizard inherits Rectangle {
                 border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
-                TextInput {
+                services_edit := TextInput {
                     x: 10px;
                     y: 10px;
                     width: 440px;
@@ -930,6 +950,7 @@ component DuckTypeWizard inherits Rectangle {
                     font-size: 14px;
                 }
             }
+            init => { services_edit.focus(); }
 
             Text {
                 x: 0px;
@@ -943,8 +964,7 @@ component DuckTypeWizard inherits Rectangle {
         }
 
         // Step 3: Enumerations Input (own step; David's bound: variant names only)
-        Rectangle {
-            visible: current_step == 3;
+        if current_step == 3 && visible_wizard : Rectangle {
             x: 20px;
             y: 60px;
             width: 460px;
@@ -983,7 +1003,7 @@ component DuckTypeWizard inherits Rectangle {
                 border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
-                TextInput {
+                enums_edit := TextInput {
                     x: 10px;
                     y: 10px;
                     width: 440px;
@@ -995,6 +1015,7 @@ component DuckTypeWizard inherits Rectangle {
                     font-size: 14px;
                 }
             }
+            init => { enums_edit.focus(); }
 
             Text {
                 x: 0px;
@@ -1008,8 +1029,7 @@ component DuckTypeWizard inherits Rectangle {
         }
 
         // Step 4: Instantiation Name Input
-        Rectangle {
-            visible: current_step == 4;
+        if current_step == 4 && visible_wizard : Rectangle {
             x: 20px;
             y: 60px;
             width: 460px;
@@ -1055,7 +1075,7 @@ component DuckTypeWizard inherits Rectangle {
                 border-color: Theme.fg_cyan;
                 border-radius: 4px;
 
-                TextInput {
+                name_edit := TextInput {
                     x: 10px;
                     y: 8px;
                     width: 440px;
@@ -1067,6 +1087,7 @@ component DuckTypeWizard inherits Rectangle {
                     color: Theme.fg_main;
                 }
             }
+            init => { name_edit.focus(); }
 
             Text {
                 x: 0px;
@@ -1155,6 +1176,10 @@ export component MainWindow inherits Window {
     callback add_object;
     callback start_association;
     callback add_message;
+    callback delete_message_requested;
+    callback confirm_delete_message;
+    callback cancel_delete_message;
+    callback msg_service_selected(int);
     // Dynamic type selection: one callback per name (was type1..4_clicked).
     callback ingested_type_selected(string);
     callback prefill_ingested(string);
@@ -1189,6 +1214,25 @@ export component MainWindow inherits Window {
     in-out property <bool> creating_association: false;
     in-out property <bool> creating_message: false;
     in-out property <bool> show_type_dialog: false;
+
+    // Deleting a requirement is the one editor action that needs a second click.
+    // The confirm card reads this, and it is cleared on *every* exit path: cancel,
+    // confirm, and any change of selection. A stale flag would otherwise leave a
+    // modal sitting over the canvas with no message selected, because the card
+    // does not re-check the selection itself.
+    in-out property <bool> confirm_delete_open: false;
+
+    // Services the selected message could name, taken from the duck-type on the
+    // receiving end of its association. `msg_service_index` is the single
+    // selection: -1 when the typed name matches nothing in the list, which is
+    // allowed because a message may legitimately name a service the snapshot does
+    // not list. Apply stays the only moment the model changes.
+    in-out property <[string]> msg_service_options: [];
+    in-out property <int> msg_service_index: -1;
+
+    /// Second line of the delete confirmation, written by rust when the request
+    /// arrives: which requirement id, which service, on which association.
+    in-out property <string> confirm_delete_text: "";
     in-out property <bool> selected_obj_trait: false;
     in-out property <length> selected_obj_x: 0px;
     in-out property <length> selected_obj_y: 0px;
@@ -1257,6 +1301,11 @@ export component MainWindow inherits Window {
     changed selected_msg_id => {
         trace_show_all = false;
         msg_edit_displacement = 1;
+        // Focus back to the shortcut scope so Delete works on the requirement that
+        // was just picked, even if the click came straight out of a text field.
+        // Two-way `changed` blocks run only on a real change, so this does not
+        // interrupt typing in a field of the same message.
+        root.focus_delete_keys();
     }
     in-out property <string> msg_edit_source: "";
     in-out property <string> msg_edit_design_ref: "";
@@ -1288,6 +1337,72 @@ export component MainWindow inherits Window {
     property <length> canvas_y: titlebar_height + toolbar_height;
     property <length> canvas_width: root.width - properties_width - divider_width - scrollbar_size;
     property <length> canvas_height: root.height - titlebar_height - toolbar_height - scrollbar_size;
+
+    // === Root key handling ==================================================
+    //
+    // An invisible focus scope that owns the Delete shortcut. It fills the window
+    // and is declared before every other child, so all of them paint above it and
+    // receive the pointer first; with `focus-on-click: false` it can never take
+    // focus away from a click.
+    //
+    // Two mechanisms keep this from breaking text editing, and both matter:
+    //
+    //   * Key events are delivered to the focused item first and only walk *up*
+    //     towards the window if it rejects them. A focused `TextInput` consumes
+    //     Delete as delete-forward, so typing is unaffected.
+    //   * Nothing here but a text field ever takes focus by clicking: `Rectangle`
+    //     and `TouchArea` do not claim focus in Slint. So clicking the canvas or a
+    //     pane button leaves focus on this scope, which is where the shortcut has
+    //     to be for Delete to mean "delete the selected requirement".
+    //
+    // The one case that needs help is a click straight from a text field onto the
+    // canvas: focus would stay in the field. Rust calls `focus_delete_keys()` on
+    // every selection change, which is also what makes Delete live the moment a
+    // requirement is picked.
+    delete_keys := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            // Escape closes the confirmation before anything else, so the dismiss
+            // path wins over the delete path when both are eligible.
+            if (root.confirm_delete_open && event.text == Key.Escape) {
+                root.cancel_delete_message();
+                return EventResult.accept;
+            }
+            if (event.text == Key.Delete && root.selected_msg_id != ""
+                && !root.confirm_delete_open && !root.show_type_dialog) {
+                root.delete_message_requested();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    // Focus starts here so the shortcut works the moment the window opens, before
+    // anything has been clicked.
+    forward-focus: delete_keys;
+
+    // Closing the wizard destroys its step, and with it the `TextInput` that held
+    // focus. Slint drops focus to nothing in that case, which would leave the
+    // Delete shortcut dead until the user clicked around. Only on close: on open the
+    // step's own `init` takes focus, and racing it from here would land on the wrong
+    // field.
+    changed show_type_dialog => {
+        if (!show_type_dialog) {
+            root.focus_delete_keys();
+        }
+    }
+
+    /// Hand keyboard focus back to the Delete shortcut scope. Rust calls this
+    /// whenever the selection changes, so the key works after picking a message and
+    /// does not stay parked in a text field the user clicked earlier.
+    public function focus_delete_keys() {
+        delete_keys.focus();
+    }
 
     // Toolbar with custom font buttons
     Rectangle {
@@ -1552,6 +1667,51 @@ export component MainWindow inherits Window {
                             font-family: "Atkinson Hyperlegible Mono";
                             font-size: 13px;
                             color: Theme.fg_main;
+                        }
+                    }
+
+                    // Services on the type at the receiving end of this
+                    // association, as a single-selection list. Clicking a row only
+                    // fills the field above; it does not touch the model, so Apply
+                    // stays the commit point and a mis-click costs nothing.
+                    //
+                    // Hidden entirely when the destination has no services, rather
+                    // than showing an empty box: an empty list reads as a bug and
+                    // pushes the remaining fields down for no information. The typed
+                    // field stays editable either way, because a message may name a
+                    // service the ingested snapshot does not have.
+                    if msg_service_options.length > 0 : Rectangle {
+                        height: svc_list.preferred-height + 4px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 4px;
+
+                        svc_list := VerticalLayout {
+                            x: 2px; y: 2px;
+                            width: parent.width - 4px;
+                            spacing: 1px;
+                            alignment: start;
+
+                            for svc[index] in msg_service_options : svc-row := Rectangle {
+                                height: 20px;
+                                background: msg_service_index == index
+                                    ? Theme.bg_selected
+                                    : transparent;
+                                border-radius: 3px;
+
+                                Text {
+                                    x: 6px; y: 3px;
+                                    text: svc;
+                                    font-family: "Atkinson Hyperlegible Mono";
+                                    font-size: 12px;
+                                    color: msg_service_index == index
+                                        ? Theme.fg_main
+                                        : Theme.fg_secondary;
+                                }
+                                TouchArea {
+                                    clicked => { msg_service_selected(index); }
+                                }
+                            }
                         }
                     }
 
@@ -1824,6 +1984,20 @@ export component MainWindow inherits Window {
                     primary: true;
                     clicked => { apply_message_edit(); }
                 }
+
+                // Delete on its own row, pushed to the far side of the pane by the
+                // stretch spacer. Deliberately not beside Apply: the two buttons do
+                // opposite things and a single mis-click on the row above would
+                // otherwise cost a requirement. It still opens a confirmation first.
+                HorizontalLayout {
+                    spacing: 4px;
+                    Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                    WizardButton {
+                        label: "Delete";
+                        danger: true;
+                        clicked => { delete_message_requested(); }
+                    }
+                }
                 }
             }
 
@@ -1964,6 +2138,86 @@ export component MainWindow inherits Window {
     }
 
     property <string> dialog_internal_type: "";
+
+    // === Delete confirmation ================================================
+    //
+    // A modal card, not a native dialog: the window is already frameless with a
+    // custom title bar, and a second top-level surface would fight it for input
+    // focus and ignore the Theme palette. Declared after DuckTypeWizard so it
+    // paints above the canvas and the properties pane, and before the title bar,
+    // which stays reachable.
+    //
+    // The text names the requirement being deleted. "Delete this message?" is not
+    // a question anyone can answer correctly without looking back at the pane.
+    if confirm_delete_open : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: rgba(0, 0, 0, 200);
+
+        // Swallows clicks so a click-through cannot select something else and
+        // quietly change what a later Confirm would delete.
+        TouchArea {}
+
+        Rectangle {
+            x: (parent.width - 380px) / 2;
+            y: (parent.height - 150px) / 2;
+            width: 380px;
+            height: 150px;
+            background: Theme.bg_main;
+            border-width: 2px;
+            border-color: Theme.fg_magenta;
+            border-radius: 8px;
+
+            Text {
+                x: 18px; y: 16px;
+                width: parent.width - 36px;
+                text: "Delete requirement?";
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.fg_main;
+            }
+
+            Text {
+                x: 18px; y: 44px;
+                width: parent.width - 36px;
+                text: confirm_delete_text;
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 12px;
+                font-weight: 400;
+                color: Theme.fg_magenta;
+                wrap: word-wrap;
+            }
+
+            Text {
+                x: 18px; y: 72px;
+                width: parent.width - 36px;
+                text: "Undo (Ctrl+Z) restores it in the same row.";
+                font-family: "Atkinson Hyperlegible Mono";
+                font-size: 11px;
+                font-weight: 400;
+                color: Theme.fg_dim;
+            }
+
+            HorizontalLayout {
+                x: 18px; y: 100px;
+                width: parent.width - 36px;
+                spacing: 8px;
+                alignment: end;
+
+                WizardButton {
+                    label: "Cancel";
+                    clicked => { cancel_delete_message(); }
+                }
+                WizardButton {
+                    label: "Confirm Delete";
+                    danger: true;
+                    clicked => { confirm_delete_message(); }
+                }
+            }
+        }
+    }
 
     // === Custom title bar (Wayland CSD) ======================================
     // Declared last so it paints above every other layer, including the modal

@@ -9,7 +9,7 @@ use rs_dma_lib::{
     Association, Message, ObjectInstantiation, RucdProject, RustEnum, RustField, RustService,
     RustType,
 };
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -560,6 +560,92 @@ fn sequence_is_free(proj: &RucdProject, candidate: &str, skip_id: &str) -> bool 
     !proj.messages.iter().any(|m| {
         m.id != skip_id && canonical_sequence(&m.sequence_number).as_deref() == Some(&canonical[..])
     })
+}
+
+/// Take a requirement out of the sequence, reporting the row it occupied.
+///
+/// The row is the point. `Project::messages` order *is* the requirement order, so an
+/// undo that only knew the message would have to append it, which restores the set
+/// while renumbering everything below. Returning the index here is what lets the
+/// history entry carry enough information to be a true inverse.
+fn delete_message_at(proj: &mut RucdProject, id: &str) -> Option<(usize, Message)> {
+    let index = proj.messages.iter().position(|m| m.id == id)?;
+    let removed = proj.messages.remove(index);
+    Some((index, removed))
+}
+
+/// Undo of `delete_message_at`: put the requirement back on its own row.
+///
+/// `index` is clamped rather than trusted. A delete followed by a reorder and then an
+/// undo is a sequence the user can reach with two clicks, and by then the recorded row
+/// may be past the end. Appending is the closest honest position; panicking or dropping
+/// the requirement would be worse than putting it somewhere visible.
+fn restore_message(proj: &mut RucdProject, msg: Message, index: usize) -> usize {
+    let index = index.min(proj.messages.len());
+    proj.messages.insert(index, msg);
+    index
+}
+
+/// Add one service name to a picker list, ignoring blanks and repeats.
+///
+/// Instance and ingested-type sources can easily name the same service, and two
+/// identical rows in a single-selection list would make the highlight ambiguous.
+fn push_service_name(names: &mut Vec<String>, candidate: &str) {
+    let candidate = candidate.trim();
+    if candidate.is_empty() || names.iter().any(|n| n == candidate) {
+        return;
+    }
+    names.push(candidate.to_string());
+}
+
+/// Service names the message could legitimately be renamed to.
+///
+/// "Destination" means `target_object_id`, the receiver of the call, not the far end
+/// of the association line. A message stores both of its own endpoints and
+/// `is_reversed` only records whether the call runs against the line's drawn
+/// direction, so reading `assoc.target_id` here would offer `App`'s services for a
+/// message that is calling into `Cache`.
+///
+/// The instance's own services come first, then the ingested type's as a fallback, so
+/// a duck-type drawn before any source was ingested still gets a populated list once
+/// the type is known. Order is first-seen, not alphabetical: these lists mirror the
+/// order the type declares, and the object editor shows them the same way.
+fn destination_service_names(proj: &RucdProject, msg: &Message) -> Vec<String> {
+    let mut names = Vec::new();
+    let Some(target) = proj.objects.iter().find(|o| o.id == msg.target_object_id) else {
+        return names;
+    };
+    for svc in &target.services {
+        push_service_name(&mut names, &svc.name);
+    }
+    if let Some(ty) = proj
+        .ingested_types
+        .iter()
+        .find(|t| t.name == target.type_name)
+    {
+        for svc in &ty.services {
+            push_service_name(&mut names, &svc.name);
+        }
+    }
+    names
+}
+
+/// The question the delete confirmation asks, phrased in the terms the user used to
+/// pick the row: its requirement id, the service, and the duck-type it calls.
+///
+/// "Delete this message?" cannot be answered without looking back at the pane, and
+/// the one case where nobody looks back is the one where they click Confirm.
+fn delete_confirm_text(proj: &RucdProject, msg: &Message) -> String {
+    let receiver = proj
+        .objects
+        .iter()
+        .find(|o| o.id == msg.target_object_id)
+        .map(|o| o.name.clone())
+        .unwrap_or_else(|| "unknown target".to_string());
+    format!(
+        "Requirement {} \u{2014} {} \u{2192} {}",
+        msg.sequence_number, msg.service_name, receiver
+    )
 }
 
 /// Allocate the next sequence number for a new message on `assoc_id`.
@@ -1238,9 +1324,11 @@ fn main() {
                     proj.messages.retain(|m| m.id != msg.id);
                     println!("rust-side: ✓ Undo: removed message {}", msg.id);
                 }
-                rs_dma_lib::history::Action::DeleteMessage(msg) => {
-                    proj.messages.push(msg);
-                    println!("rust-side: ✓ Undo: restored message");
+                rs_dma_lib::history::Action::DeleteMessage { message, index } => {
+                    // Insert, do not push: the vector order is the requirement order,
+                    // so appending here would "restore" the row at the wrong number.
+                    let index = restore_message(&mut proj, message, index);
+                    println!("rust-side: ✓ Undo: restored message at row {}", index + 1);
                 }
                 rs_dma_lib::history::Action::MoveDuckType {
                     id, old_x, old_y, ..
@@ -1321,9 +1409,9 @@ fn main() {
                     proj.messages.push(msg);
                     println!("rust-side: ✓ Redo: restored message");
                 }
-                rs_dma_lib::history::Action::DeleteMessage(msg) => {
-                    proj.messages.retain(|m| m.id != msg.id);
-                    println!("rust-side: ✓ Redo: removed message {}", msg.id);
+                rs_dma_lib::history::Action::DeleteMessage { message, .. } => {
+                    proj.messages.retain(|m| m.id != message.id);
+                    println!("rust-side: ✓ Redo: removed message {}", message.id);
                 }
                 rs_dma_lib::history::Action::MoveDuckType {
                     id, new_x, new_y, ..
@@ -2158,6 +2246,140 @@ fn main() {
         msg_place2(&want_id);
     });
 
+    // === DELETE REQUIREMENT (Properties pane) ===============================
+    //
+    // Three callbacks rather than one, because the action has to be interruptible:
+    // the request opens a confirmation, Confirm performs the delete, Cancel closes
+    // the card. A single callback that deleted immediately would make a stray
+    // Delete keypress cost a requirement.
+    //
+    // The id is captured when the card opens, into `pending_delete_id`, and Confirm
+    // reads that rather than the live selection. The card asks about one specific
+    // requirement, so it has to act on that one: if anything ever moved the
+    // selection while the card was up, following the selection would delete a row
+    // the user never agreed to lose.
+    let pending_delete_id = Rc::new(RefCell::new(None::<String>));
+
+    let del_win_req = main_window.clone_strong();
+    let del_proj_req = project.clone();
+    let del_sel_msg_req = selected_msg_id.clone();
+    let del_id_req = pending_delete_id.clone();
+
+    main_window.on_delete_message_requested(move || {
+        let Some(id) = del_sel_msg_req.borrow().clone() else {
+            println!("rust-side: \u{26a0} Delete requested with no requirement selected");
+            return;
+        };
+        // Compose the wording from the model before committing to anything, and
+        // refuse to open a card about a requirement that is not there. The selection
+        // is a stored id, and undo/redo or a sample reload can retire it while it
+        // still reads as selected.
+        let text = {
+            let proj = del_proj_req.borrow();
+            match proj.messages.iter().find(|m| m.id == id) {
+                Some(msg) => delete_confirm_text(&proj, msg),
+                None => {
+                    println!(
+                        "rust-side: \u{26a0} Delete requested for missing message {}",
+                        id
+                    );
+                    return;
+                }
+            }
+        };
+        *del_id_req.borrow_mut() = Some(id.clone());
+        // The message branch of `render_all` re-asserts the service list from the
+        // model, which is right for a selection change and wrong here: the point of
+        // this callback is to keep the pane exactly as the user left it and put a
+        // question on top of it.
+        del_win_req.set_confirm_delete_text(text.into());
+        del_win_req.set_confirm_delete_open(true);
+        // Pull focus into the modal. The card swallows clicks, but key events go to
+        // whatever item held focus, and that may well be a `TextInput` in the pane the
+        // user was editing. Focus here is what makes Escape a reliable dismiss rather
+        // than one that only works if the card was opened from the canvas.
+        del_win_req.invoke_focus_delete_keys();
+        println!("rust-side: \u{2192} Confirm delete requested for {}", id);
+    });
+
+    let del_win_cancel = main_window.clone_strong();
+    let del_id_cancel = pending_delete_id.clone();
+    main_window.on_cancel_delete_message(move || {
+        del_win_cancel.set_confirm_delete_open(false);
+        del_win_cancel.set_confirm_delete_text("".into());
+        *del_id_cancel.borrow_mut() = None;
+        println!("rust-side: \u{2717} Delete cancelled");
+    });
+
+    let del_win_conf = main_window.clone_strong();
+    let del_proj_conf = project.clone();
+    let del_hist_conf = history.clone();
+    let del_sel_msg_conf = selected_msg_id.clone();
+    let del_sel_obj_conf = selected_obj_id.clone();
+    let del_sel_assoc_conf = selected_assoc_id.clone();
+    let del_id_conf = pending_delete_id.clone();
+    main_window.on_confirm_delete_message(move || {
+        del_win_conf.set_confirm_delete_open(false);
+        del_win_conf.set_confirm_delete_text("".into());
+        let Some(id) = del_id_conf.borrow_mut().take() else {
+            println!("rust-side: \u{26a0} Confirm delete with no pending requirement");
+            return;
+        };
+        let (index, seq) = {
+            let mut proj = del_proj_conf.borrow_mut();
+            let Some((index, removed)) = delete_message_at(&mut proj, &id) else {
+                println!("rust-side: \u{26a0} Requirement {} gone before delete", id);
+                return;
+            };
+            let seq = removed.sequence_number.clone();
+            // Recorded with the index it occupied, so undo puts the row back where it
+            // was rather than at the end of the sequence.
+            del_hist_conf
+                .borrow_mut()
+                .push(rs_dma_lib::history::Action::DeleteMessage {
+                    message: removed,
+                    index,
+                });
+            (index, seq)
+        };
+        // No message is selected any more, and the line it was on is gone with it.
+        // Leaving either id stored would let a later Apply or reorder act on a row the
+        // canvas no longer draws, and would leave the Delete key pointed at nothing.
+        *del_sel_msg_conf.borrow_mut() = None;
+        *del_sel_obj_conf.borrow_mut() = None;
+        *del_sel_assoc_conf.borrow_mut() = None;
+        render_all(&del_win_conf, &del_proj_conf.borrow(), Selection::None);
+        println!(
+            "rust-side: \u{2713} Deleted requirement {} (row {}); undo restores it there",
+            seq,
+            index + 1
+        );
+    });
+
+    // Picking a service from the receiver's list. Deliberately does not re-render:
+    // `render_all` refills the edit buffer from the model, which would erase the
+    // choice before Apply could commit it. The field and the highlight are all that
+    // changes, and the model stays untouched until Apply.
+    let svc_win = main_window.clone_strong();
+    main_window.on_msg_service_selected(move |index: i32| {
+        let options = svc_win.get_msg_service_options();
+        let Some(i) = usize::try_from(index)
+            .ok()
+            .filter(|i| *i < options.row_count())
+        else {
+            return;
+        };
+        let Some(name) = options.row_data(i) else {
+            return;
+        };
+        svc_win.set_msg_edit_service_name(name.clone());
+        svc_win.set_msg_service_index(i as i32);
+        println!(
+            "rust-side: \u{2192} Service selected: {} (Apply to commit)",
+            name
+        );
+    });
+
     // === SHOW SAMPLE OBJECTS ===
     let win7 = main_window.clone_strong();
     let proj7 = project.clone();
@@ -2941,6 +3163,16 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     // checks that *a* message is selected, so a stale "Rejected id" would sit under
     // an unrelated requirement. Rejection paths set it again after this call.
     window.set_trace_disclaimer("Derived stage, not an appraisal".into());
+    // The confirmation card is keyed to one message. Any re-render means the
+    // selection or the model moved, and a card left open over a different row would
+    // delete the wrong requirement on Confirm. Closing here covers every exit at
+    // once: click elsewhere, press Escape, undo, load a file.
+    window.set_confirm_delete_open(false);
+    window.set_confirm_delete_text("".into());
+    if !refills_message {
+        window.set_msg_service_options(ModelRc::new(VecModel::default()));
+        window.set_msg_service_index(-1);
+    }
     match selection {
         Selection::None => {
             window.set_selected_obj_id("".into());
@@ -3028,6 +3260,18 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                 window.set_msg_edit_owner(msg.trace.owner.clone().into());
                 window.set_msg_edit_status(msg.trace.status.clone().into());
                 window.set_msg_edit_reversed(reversed);
+                // Service picker: the receiver's own services, with the typed name
+                // pre-highlighted when it matches one of them. -1 otherwise, which is
+                // the honest state for a message naming something the type lacks.
+                let svc_options: Vec<SharedString> = destination_service_names(proj, msg)
+                    .iter()
+                    .map(|s| s.clone().into())
+                    .collect();
+                let svc_index = svc_options
+                    .iter()
+                    .position(|s| s.as_str().trim() == msg.service_name.trim());
+                window.set_msg_service_options(ModelRc::new(VecModel::from(svc_options)));
+                window.set_msg_service_index(svc_index.map_or(-1, |i| i as i32));
                 // Current 1-based global position in the whole message list.
                 let pos = proj
                     .messages
@@ -3828,5 +4072,173 @@ mod tests {
             "a deeper id is a different requirement"
         );
         assert!(sequence_is_free(&p, "13", ""), "not a re-spelling of 1.2");
+    }
+
+    /// An object with its own declared services, which is the shape the service
+    /// picker reads.
+    fn obj_svcs(id: &str, x: f64, y: f64, svc_names: &[&str]) -> ObjectInstantiation {
+        let mut o = obj(id, x, y);
+        o.services = svc_names.iter().map(|n| RustService::named(*n)).collect();
+        o
+    }
+
+    /// A three-row sequence on one line, the smallest shape that shows a row moving.
+    fn proj_with_messages() -> RucdProject {
+        let mut p = proj_with_assocs(&["a1"]);
+        p.messages = vec![
+            msg("m1", "a1", "1", "query", "A", "B"),
+            msg("m2", "a1", "2", "store", "A", "B"),
+            msg("m3", "a1", "3", "ack", "A", "B"),
+        ];
+        p
+    }
+
+    #[test]
+    fn delete_reports_the_row_it_took() {
+        let mut p = proj_with_messages();
+        let (index, removed) = delete_message_at(&mut p, "m2").expect("m2 present");
+        assert_eq!(index, 1, "middle row");
+        assert_eq!(removed.id, "m2");
+        assert_eq!(
+            p.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m3"]
+        );
+        assert!(
+            delete_message_at(&mut p, "nope").is_none(),
+            "an id that is not there is reported, not ignored"
+        );
+    }
+
+    #[test]
+    fn delete_restore_round_trip_is_the_identity() {
+        // The property the feature depends on: delete then undo leaves the sequence
+        // exactly as it was, rows included. Restoring by push would put m2 on the
+        // bottom and renumber the tail, which reads like the undo worked while the
+        // requirements have silently changed order.
+        let before = proj_with_messages();
+        let mut p = before.clone();
+        let (index, removed) = delete_message_at(&mut p, "m2").unwrap();
+        assert_eq!(restore_message(&mut p, removed, index), 1);
+        assert_eq!(
+            p.messages
+                .iter()
+                .map(|m| (m.id.as_str(), m.sequence_number.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("m1", "1"), ("m2", "2"), ("m3", "3")],
+            "same rows, same order"
+        );
+    }
+
+    #[test]
+    fn restore_clamps_a_stale_index() {
+        // Delete, drop the rows below it, then undo: the recorded row no longer
+        // exists. It has to land somewhere rather than panic, and the end is the only
+        // position that is always available.
+        let mut p = proj_with_messages();
+        let (index, removed) = delete_message_at(&mut p, "m1").unwrap();
+        assert_eq!(index, 0);
+        p.messages.clear();
+        assert_eq!(restore_message(&mut p, removed, index), 0);
+        assert_eq!(p.messages.len(), 1);
+        assert_eq!(p.messages[0].id, "m1");
+    }
+
+    #[test]
+    fn confirm_text_names_the_requirement_being_deleted() {
+        let p = proj_with_messages();
+        let msg = p.messages.iter().find(|m| m.id == "m2").unwrap();
+        let text = delete_confirm_text(&p, msg);
+        assert!(text.contains('2'), "row number: {text}");
+        assert!(text.contains("store"), "service: {text}");
+        assert!(text.contains('B'), "receiver: {text}");
+    }
+
+    #[test]
+    fn service_options_come_from_the_receiver() {
+        // "Destination type" means the object the call lands on, which is the message
+        // target. A line drawn B to A must still offer A's services, or the picker
+        // offers the caller's own methods.
+        let mut p = RucdProject::new("test");
+        p.objects = vec![
+            obj_svcs("A", 100.0, 100.0, &["a_only"]),
+            obj_svcs("B", 400.0, 300.0, &["render", "query"]),
+        ];
+        p.associations = vec![Association {
+            id: "a1".into(),
+            source_id: "B".into(),
+            target_id: "A".into(),
+        }];
+        let m = msg("m1", "a1", "1", "", "B", "A");
+        assert_eq!(
+            destination_service_names(&p, &m),
+            vec!["a_only".to_string()],
+            "the arrow points at A, so A answers"
+        );
+    }
+
+    #[test]
+    fn service_options_keep_order_and_drop_blanks() {
+        let mut p = RucdProject::new("test");
+        p.objects = vec![
+            obj_svcs("A", 100.0, 100.0, &[]),
+            obj_svcs("B", 400.0, 300.0, &["write", "", "read", "write"]),
+        ];
+        p.associations = vec![Association {
+            id: "a1".into(),
+            source_id: "A".into(),
+            target_id: "B".into(),
+        }];
+        let m = msg("m1", "a1", "1", "", "A", "B");
+        assert_eq!(
+            destination_service_names(&p, &m),
+            vec!["write".to_string(), "read".to_string()],
+            "declaration order, no blanks, no repeats"
+        );
+    }
+
+    #[test]
+    fn service_options_fall_back_to_the_ingested_type() {
+        // The instance declares none of its own, so the ingested type is the only
+        // answer. A picker that read the instance alone would show nothing for most
+        // objects in a real model.
+        let mut p = RucdProject::new("test");
+        p.ingested_types.push(RustType {
+            name: "T".into(),
+            is_trait: false,
+            fields: vec![],
+            services: vec![RustService::named("evict"), RustService::named("read")],
+            enums: vec![],
+            source_file: String::new(),
+        });
+        p.objects = vec![
+            obj("A", 100.0, 100.0),
+            obj_svcs("B", 400.0, 300.0, &["write"]),
+        ];
+        p.associations = vec![Association {
+            id: "a1".into(),
+            source_id: "A".into(),
+            target_id: "B".into(),
+        }];
+        let m = msg("m1", "a1", "1", "", "A", "B");
+        // Instance first, then the type, with the repeat dropped.
+        assert_eq!(
+            destination_service_names(&p, &m),
+            vec!["write".to_string(), "evict".to_string(), "read".to_string()]
+        );
+
+        // Same target with no services of its own resolves through the type.
+        p.objects[1].services.clear();
+        assert_eq!(
+            destination_service_names(&p, &m),
+            vec!["evict".to_string(), "read".to_string()]
+        );
+    }
+
+    #[test]
+    fn service_options_empty_for_unknown_target() {
+        let p = proj_with_messages();
+        let mut m = msg("m9", "a1", "9", "", "A", "gone");
+        m.target_object_id = "gone".to_string();
+        assert!(destination_service_names(&p, &m).is_empty());
     }
 }
