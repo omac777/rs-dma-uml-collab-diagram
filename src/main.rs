@@ -583,6 +583,11 @@ fn main() {
         *sel_msg1.borrow_mut() = None;
         *sel_assoc1.borrow_mut() = None;
         *assoc_src1.borrow_mut() = None;
+        // An armed mode is state about the old diagram. Leaving it on would make
+        // the next Message press cancel instead of arm, and the next
+        // Association press wait for a second click on a canvas that has none.
+        win1.set_creating_message(false);
+        win1.set_creating_association(false);
         hist1.borrow_mut().clear();
         *next_obj1.borrow_mut() = 1;
         *next_msg1.borrow_mut() = 1;
@@ -615,6 +620,10 @@ fn main() {
             *self.selected_msg_id.borrow_mut() = None;
             *self.selected_assoc_id.borrow_mut() = None;
             *self.assoc_source_id.borrow_mut() = None;
+            // Same reasoning as New: a loaded file is a different diagram, so no
+            // mode armed against the previous one may survive into it.
+            win.set_creating_message(false);
+            win.set_creating_association(false);
             self.history.borrow_mut().clear();
             // Reseed counters above every loaded id so new
             // objects/messages never collide with the file.
@@ -1001,6 +1010,9 @@ fn main() {
 	let current = win_next.get_dialog_current_step();
 	if current < 4 {
             win_next.set_dialog_current_step(current + 1);
+	    // Logged so a scripted run can tell "Enter advanced the wizard" from
+	    // "Enter did nothing", which a screenshot alone cannot prove.
+	    println!("rust-side: \u{2192} Duck-Type wizard step {} of 5", current + 2);
 	}
     });
 
@@ -1628,6 +1640,11 @@ fn main() {
         *sel7b.borrow_mut() = None;
         *sel_msg7b.borrow_mut() = None;
         *sel_assoc7b.borrow_mut() = None;
+        // The sample brings its own lines; an armed mode from the previous
+        // diagram would immediately place a message on a sample line the user
+        // never chose.
+        win7.set_creating_message(false);
+        win7.set_creating_association(false);
         render_all(&win7, &proj7.borrow(), Selection::None);
         println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
         }
@@ -2127,14 +2144,16 @@ fn message_target_assoc(
             return Ok(id.to_string());
         }
     }
+    // Checked before the armed/unarmed split: with nothing on the canvas there is
+    // no line to select, so telling the user to select one is not actionable.
+    if proj.associations.is_empty() {
+        return Err("no associations: create one with Association first");
+    }
     if creating_message {
         // Same rule for the unambiguous single-line case: a line with no
         // endpoints is not a place a label can go.
         if proj.associations.len() == 1 && targetable(&proj.associations[0].id) {
             return Ok(proj.associations[0].id.clone());
-        }
-        if proj.associations.is_empty() {
-            return Err("no associations: create one with Association first");
         }
         return Err("select the association line to place the message on");
     }
@@ -2266,6 +2285,17 @@ mod tests {
         let empty = proj_with_assocs(&[]);
         assert!(message_target_assoc(&empty, None, true).is_err());
         assert!(message_target_assoc(&empty, Some("gone"), true).is_err());
+        // An empty canvas says what to do about it, and says it whether or not
+        // Message mode is armed: "select a line" is not actionable when there is
+        // no line to select.
+        assert_eq!(
+            message_target_assoc(&empty, None, true).err(),
+            Some("no associations: create one with Association first")
+        );
+        assert_eq!(
+            message_target_assoc(&empty, None, false).err(),
+            Some("no associations: create one with Association first")
+        );
         let p = proj_with_assocs(&["a1", "a2"]);
         // A selection pointing at a deleted line must not silently take a2.
         assert!(message_target_assoc(&p, Some("deleted"), true).is_err());

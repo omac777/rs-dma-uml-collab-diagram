@@ -1385,6 +1385,8 @@ export component MainWindow inherits Window {
             text: selected_assoc_id != "" ?
                   "Assoc: " + selected_assoc_label +
                   "  (" + selected_assoc_msg_count + " msgs)" :
+                  selected_msg_id != "" ?
+                  "Message: " + msg_edit_service_name :
                   "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None");
             font-family: "Atkinson Hyperlegible Mono";
             font-size: 13px;
