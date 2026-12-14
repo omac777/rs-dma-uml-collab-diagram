@@ -3,7 +3,12 @@
 
 slint::include_modules!();
 
-use rs_dma_lib::{RucdProject, ObjectInstantiation, Association, Message, RustType, RustField, RustService, RustEnum, rust_parser::ingest_rust_sources, io::{save_project, load_project, save_project_by_name, project_path_from_name}};
+use rs_dma_lib::{
+    io::{load_project, project_path_from_name, save_project, save_project_by_name},
+    rust_parser::ingest_rust_sources,
+    Association, Message, ObjectInstantiation, RucdProject, RustEnum, RustField, RustService,
+    RustType,
+};
 use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,7 +28,7 @@ use std::rc::Rc;
 /// on a host with no display): the title bar then simply keeps its active look
 /// instead of the editor failing to start.
 fn install_titlebar_focus_hook() -> Rc<RefCell<Option<slint::Weak<MainWindow>>>> {
-    use slint::winit_030::{CustomApplicationHandler, EventResult, winit};
+    use slint::winit_030::{winit, CustomApplicationHandler, EventResult};
 
     let slot = Rc::new(RefCell::new(None::<slint::Weak<MainWindow>>));
 
@@ -191,58 +196,87 @@ impl LabelFrame {
     }
 }
 
-/// World-space bounding box of a rotated label, expressed with conservative
-/// half extents. Using an axis-aligned box instead of a true OBB keeps the
-/// solver to four comparisons per pair; it over-estimates overlap for labels
-/// near 45 degrees, which costs a little spacing but never lets two labels
-/// actually touch.
+/// A label as the oriented box it actually is: a centre, its two unit axes, and
+/// half extents along them. Same-line labels share an angle, so the
+/// axis-aligned test on their world boxes is not a clearance test at all - on a
+/// 45 degree line it reports a tidy 20px stack as overlapping by more than
+/// 70px, and the solver then pays that phantom overlap in real pixels. Keeping
+/// the rotation makes a diagonal stack exactly as tight as a horizontal one,
+/// and stops labels on differently angled lines from flinging each other to
+/// the margins too.
 #[derive(Clone, Copy, Debug)]
-struct LabelBox {
+struct Obb {
     cx: f64,
     cy: f64,
-    hw: f64,
-    hh: f64,
+    /// Unit vector along the label's text baseline.
+    ax: f64,
+    ay: f64,
+    /// Unit vector along the label's normal (perpendicular to the text).
+    bx: f64,
+    by: f64,
+    ha: f64,
+    hb: f64,
 }
 
-impl LabelBox {
+impl Obb {
     /// Box of a `w` x `h` label rotated by `angle_rad` at `(cx, cy)`.
     fn rotated(cx: f64, cy: f64, w: f64, h: f64, angle_rad: f64) -> Self {
-        let ac = angle_rad.cos().abs();
-        let asin = angle_rad.sin().abs();
         Self {
             cx,
             cy,
-            hw: (w * ac + h * asin) / 2.0,
-            hh: (w * asin + h * ac) / 2.0,
+            ax: angle_rad.cos(),
+            ay: angle_rad.sin(),
+            bx: -angle_rad.sin(),
+            by: angle_rad.cos(),
+            ha: w / 2.0,
+            hb: h / 2.0,
         }
     }
 
-    fn overlaps(&self, other: &LabelBox, gap: f64) -> bool {
-        self.cx < other.cx + other.hw + self.hw + gap
-            && other.cx < self.cx + self.hw + other.hw + gap
-            && self.cy < other.cy + other.hh + self.hh + gap
-            && other.cy < self.cy + self.hh + other.hh + gap
+    /// Half-width of this box measured along an arbitrary unit axis.
+    fn radius(&self, lx: f64, ly: f64) -> f64 {
+        self.ha * (self.ax * lx + self.ay * ly).abs()
+            + self.hb * (self.bx * lx + self.by * ly).abs()
     }
 
+    /// Smallest translation that removes the overlap with `other`, keeping at
+    /// least `gap` clear, or None when they already clear.
+    ///
+    /// Separating-axis theorem: two convex shapes overlap exactly when they
+    /// overlap on every candidate axis, and for two rectangles the only
+    /// candidates that can give the *minimum* push are the four edge normals.
+    /// Pushing along the normal of the shallowest overlap is what keeps a stack
+    /// spread down its own line instead of shearing sideways.
+    fn min_translation(&self, other: &Obb, gap: f64) -> Option<(f64, f64)> {
+        let dx = self.cx - other.cx;
+        let dy = self.cy - other.cy;
+        let mut best: Option<(f64, f64, f64)> = None; // (overlap, push_x, push_y)
+        for &(lx, ly) in &[
+            (self.ax, self.ay),
+            (self.bx, self.by),
+            (other.ax, other.ay),
+            (other.bx, other.by),
+        ] {
+            let d = dx * lx + dy * ly;
+            let overlap = self.radius(lx, ly) + other.radius(lx, ly) + gap - d.abs();
+            if overlap <= 0.0 {
+                return None;
+            }
+            let dir = if d >= 0.0 { 1.0 } else { -1.0 };
+            if best.is_none_or(|(b, _, _)| overlap < b) {
+                best = Some((overlap, dir * lx * overlap, dir * ly * overlap));
+            }
+        }
+        best.map(|(_, px, py)| (px, py))
+    }
+
+    fn overlaps(&self, other: &Obb, gap: f64) -> bool {
+        self.min_translation(other, gap).is_some()
+    }
+
+    /// Does this rotated label cover any of the axis-aligned rectangle?
     fn overlaps_rect(&self, x: f64, y: f64, w: f64, h: f64, gap: f64) -> bool {
-        self.overlaps(&LabelBox { cx: x + w / 2.0, cy: y + h / 2.0, hw: w / 2.0, hh: h / 2.0 }, gap)
-    }
-
-    /// Smallest translation that removes the overlap with `other`, as an
-    /// axis-aligned push, or None when they do not overlap.
-    fn min_translation(&self, other: &LabelBox, gap: f64) -> Option<(f64, f64)> {
-        let ox = self.hw + other.hw + gap - (self.cx - other.cx).abs();
-        let oy = self.hh + other.hh + gap - (self.cy - other.cy).abs();
-        if ox <= 0.0 || oy <= 0.0 {
-            return None;
-        }
-        // Push `self` away from `other` along whichever axis needs less motion.
-        let sign = |d: f64| if d >= 0.0 { 1.0 } else { -1.0 };
-        if ox <= oy {
-            Some((sign(self.cx - other.cx) * ox, 0.0))
-        } else {
-            Some((0.0, sign(self.cy - other.cy) * oy))
-        }
+        Obb::rotated(x + w / 2.0, y + h / 2.0, w, h, 0.0).overlaps(self, gap)
     }
 }
 
@@ -268,9 +302,9 @@ struct LabelPlan {
 }
 
 impl LabelPlan {
-    fn box_(&self, f: &LabelFrame) -> LabelBox {
+    fn box_(&self, f: &LabelFrame) -> Obb {
         let (cx, cy) = f.point(self.along, self.normal);
-        LabelBox::rotated(cx, cy, self.w, LABEL_H, self.angle_rad)
+        Obb::rotated(cx, cy, self.w, LABEL_H, self.angle_rad)
     }
 
     /// Clamp an attempted world translation into the frame's allowed range.
@@ -303,11 +337,7 @@ const SOLVE_RELAX_PASSES: usize = 8;
 ///
 /// Association lines are deliberately not treated as obstacles: the user's rule
 /// is that lines may cross and labels may not.
-fn solve_labels(
-    frames: &[LabelFrame],
-    plans: &mut [LabelPlan],
-    objects: &[(f64, f64, f64, f64)],
-) {
+fn solve_labels(frames: &[LabelFrame], plans: &mut [LabelPlan], objects: &[(f64, f64, f64, f64)]) {
     for pass in 0..SOLVE_PASSES {
         let mut moved = false;
 
@@ -320,7 +350,9 @@ fn solve_labels(
                 let fj = plans[j].frame;
                 let bi = plans[i].box_(&frames[fi]);
                 let bj = plans[j].box_(&frames[fj]);
-                let Some((dx, dy)) = bj.min_translation(&bi, LABEL_GAP) else { continue };
+                let Some((dx, dy)) = bj.min_translation(&bi, LABEL_GAP) else {
+                    continue;
+                };
                 plans[i].apply(&frames[fi], -dx / 3.0, -dy / 3.0);
                 plans[j].apply(&frames[fj], dx * 2.0 / 3.0, dy * 2.0 / 3.0);
                 moved = true;
@@ -334,8 +366,10 @@ fn solve_labels(
             let fi = p.frame;
             let b = p.box_(&frames[fi]);
             for &(ox, oy, ow, oh) in objects {
-                let ob = LabelBox { cx: ox + ow / 2.0, cy: oy + oh / 2.0, hw: ow / 2.0, hh: oh / 2.0 };
-                let Some((dx, dy)) = b.min_translation(&ob, OBJECT_MARGIN) else { continue };
+                let ob = Obb::rotated(ox + ow / 2.0, oy + oh / 2.0, ow, oh, 0.0);
+                let Some((dx, dy)) = b.min_translation(&ob, OBJECT_MARGIN) else {
+                    continue;
+                };
                 p.apply(&frames[fi], dx, dy);
                 moved = true;
             }
@@ -381,7 +415,7 @@ fn angle_chip_text(angle_deg: f64) -> String {
 /// leaning on.
 fn solve_angle_chip(
     frame: &LabelFrame,
-    labels: &[LabelBox],
+    labels: &[Obb],
     objects: &[(f64, f64, f64, f64)],
     preferred_side: f64,
 ) -> f64 {
@@ -394,7 +428,7 @@ fn solve_angle_chip(
         for side in [preferred_side, -preferred_side] {
             let offset = side * mag;
             let (cx, cy) = frame.point(0.0, offset);
-            let b = LabelBox::rotated(cx, cy, w, LABEL_H, angle_rad);
+            let b = Obb::rotated(cx, cy, w, LABEL_H, angle_rad);
             let clear_labels = labels.iter().all(|l| !l.overlaps(&b, LABEL_GAP));
             let clear_objects = objects
                 .iter()
@@ -414,7 +448,13 @@ fn solve_angle_chip(
 fn fields_to_edit_string(fields: &[RustField]) -> String {
     fields
         .iter()
-        .map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
+        .map(|f| {
+            if f.ty.is_empty() {
+                f.name.clone()
+            } else {
+                format!("{}: {}", f.name, f.ty)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -438,7 +478,10 @@ fn parse_fields_input(input: &str) -> Vec<RustField> {
         .map(|s| {
             let mut parts = s.splitn(2, ':');
             let name = parts.next().unwrap_or("").trim().to_string();
-            let ty = parts.next().map(|t| t.trim().to_string()).unwrap_or_default();
+            let ty = parts
+                .next()
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default();
             RustField { name, ty }
         })
         .filter(|f| !f.name.is_empty())
@@ -455,32 +498,317 @@ fn parse_services_input(input: &str) -> Vec<RustService> {
         .collect()
 }
 
-/// Rewrite each message's `sequence_number` to its 1-based global position in
-/// `order`. Messages not named in `order` keep their existing number (this only
-/// ever runs with the full id list, so it is a no-op safety branch).
-fn renumber_messages(proj: &mut RucdProject, order: &[String]) {
-    for (idx, id) in order.iter().enumerate() {
-        if let Some(msg) = proj.messages.iter_mut().find(|m| m.id == *id) {
-            msg.sequence_number = (idx + 1).to_string();
+/// A sequence number as the requirement writer means it: a dotted path of
+/// positive integers, `1`, `3.2`, `1.2.3.4.5.6`. The first component is the
+/// number elicited for the requirement; each further component is a
+/// clarification or ratification nested under it.
+///
+/// There is deliberately no depth limit and no maximum component. Requirement
+/// specifications are not written to a schema this program gets to constrain,
+/// and a parser that silently rejected `1.2.3.4.5.6` would corrupt the very
+/// document it is meant to annotate.
+fn parse_sequence(s: &str) -> Option<Vec<u32>> {
+    let parts: Vec<&str> = s.trim().split('.').collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|p| {
+            let p = p.trim();
+            // Reject "", "+3", "1_0" and anything non-numeric outright.
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            // Reject a leading zero separately, so `01` is not the same requirement
+            // as `1`. Uniqueness is checked by string comparison, and a number two
+            // spellings share would let two rows claim one identity while both look
+            // free. Canonical spelling is what makes the id citable.
+            if p.len() > 1 && p.starts_with('0') {
+                return None;
+            }
+            // Bound the magnitude, not just the type. Without a cap, an id at
+            // u32::MAX makes `next_sequence_number`'s max_base + 1 wrap in debug and
+            // silently hand out a colliding id. A requirement number past a million is
+            // a typo or an attack, not a real citation.
+            p.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= MAX_SEQUENCE_COMPONENT)
+        })
+        .collect::<Option<Vec<u32>>>()
+}
+
+/// Largest accepted component in a dotted requirement id.
+const MAX_SEQUENCE_COMPONENT: u32 = 1_000_000;
+
+/// The canonical spelling of a requirement id, or `None` if it is not a valid one.
+///
+/// Delegates to the lib's [`canonical_spec_number`] so the editor's uniqueness check,
+/// the resolver, and the report's identity arithmetic all agree on what one identity
+/// is. `parse_sequence` decides validity (positive components, no padding, bounded
+/// magnitude); the lib function supplies the spelling.
+fn canonical_sequence(s: &str) -> Option<String> {
+    parse_sequence(s).map(|_| rs_dma_lib::diagram::canonical_spec_number(s))
+}
+
+/// Is `candidate` a well-formed sequence no other message already claims?
+/// `skip_id` lets a message keep its own number while being edited.
+fn sequence_is_free(proj: &RucdProject, candidate: &str, skip_id: &str) -> bool {
+    let Some(canonical) = canonical_sequence(candidate) else {
+        return false;
+    };
+    !proj.messages.iter().any(|m| {
+        m.id != skip_id && canonical_sequence(&m.sequence_number).as_deref() == Some(&canonical[..])
+    })
+}
+
+/// Allocate the next sequence number for a new message on `assoc_id`.
+///
+/// The base component is drawn from the whole diagram, never from this line's
+/// own message count. Counting per association is what produced three identical
+/// `1.1, 2.1, 3.1` stacks on a three-line triangle: the number is a requirement
+/// identity, and an identity two messages share identifies neither.
+///
+/// The leaf starts at 1: a message the user is adding now is a fresh
+/// elicitation, and deeper components are what the user types later when that
+/// requirement gets clarified. So allocation hands out `N`, `N.1`, `N.1.1`...
+/// only as far as the diagram already occupies them.
+fn next_sequence_number(proj: &RucdProject) -> String {
+    // Largest base component already in use, so new ids never collide with
+    // hand-written ones and never reuse a number a spec already cites.
+    let max_base = proj
+        .messages
+        .iter()
+        .filter_map(|m| parse_sequence(&m.sequence_number).and_then(|p| p.first().copied()))
+        .max()
+        .unwrap_or(0);
+    // Saturating, so a diagram whose ids already reach the cap cannot wrap the range
+    // and hand back a number that is already in use.
+    let start = max_base.saturating_add(1);
+    let end = start
+        .saturating_add(proj.messages.len() as u32)
+        .saturating_add(1);
+    for base in start..end {
+        let candidate = base.to_string();
+        if sequence_is_free(proj, &candidate, "") {
+            return candidate;
         }
+    }
+    // Every integer in the window is taken (only reachable with hand-written
+    // ids up to the window size). Depth under a fresh leaf is still unique.
+    // Every integer in the window is taken. Depth under a fresh leaf is still unique,
+    // but the search is bounded: past the cap we stop rather than wrap or spin, and the
+    // caller's next edit will be rejected with a reason instead of colliding silently.
+    let mut leaf: u32 = 1;
+    while leaf <= MAX_SEQUENCE_COMPONENT {
+        let candidate = format!("{max_base}.1.{leaf}");
+        if sequence_is_free(proj, &candidate, "") {
+            return candidate;
+        }
+        leaf += 1;
+    }
+    format!("{max_base}.1.{}", MAX_SEQUENCE_COMPONENT + 1)
+}
+
+/// Restore the message vector to exactly `order` (by id).
+///
+/// This does *not* touch `sequence_number`. A reorder is the correction the
+/// editor exists for: the writer decides the steps were really 1, 3, 4, 2 and
+/// moves the rows. The numbers themselves are the traceability record - the
+/// same identifiers a requirements traceability matrix cites from other
+/// documents - so rewriting them to `1..N` on every move would silently
+/// invalidate that matrix while looking like it had been fixed.
+fn apply_message_order(proj: &mut RucdProject, order: &[String]) {
+    // One pass to index the requested order, then a key lookup per message. Calling
+    // position() inside the comparator made this O(n^2 log n) on a diagram whose whole
+    // point is being read top to bottom.
+    let mut rank: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(order.len());
+    for (i, id) in order.iter().enumerate() {
+        rank.entry(id.as_str()).or_insert(i);
+    }
+    proj.messages
+        .sort_by_key(|m| rank.get(m.id.as_str()).copied().unwrap_or(usize::MAX));
+}
+
+/// Seconds since the Unix epoch, or 0 if the clock is before/at the epoch or
+/// unavailable. A correction timestamped 0 is still a valid audit entry that
+/// says "undated"; refusing to record the correction at all would lose the
+/// far more important fact that the order was changed.
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Compose the per-requirement trace stage line, always with its blocker.
+///
+/// A stage number is never rendered on its own. A bare digit with no reason reads
+/// as a grade, and a grade with no way to improve it gets ignored.
+fn trace_line_for(msg: &Message) -> String {
+    let stage = msg.trace_stage();
+    let max = rs_dma_lib::diagram::TraceStage::MAX_NUMBER;
+    if stage == rs_dma_lib::diagram::TraceStage::Unrecorded {
+        return format!(
+            "Trace stage 0/{max} (derived) - next step: {}",
+            stage.next_step()
+        );
+    }
+    if stage == rs_dma_lib::diagram::TraceStage::Tested {
+        return format!(
+            "Trace stage {}/{} (derived) - all references recorded. Nothing here is checked by the tool.",
+            stage.number(),
+            max
+        );
+    }
+    format!(
+        "Trace stage {}/{} (derived) - next step: {}",
+        stage.number(),
+        max,
+        stage.next_step()
+    )
+}
+
+/// The number this requirement was originally elicited under, so a citation from an
+/// older document can still be resolved by eye. Empty when the row never changed
+/// identity, which is itself the statement "still its original number".
+fn elicited_alias_for(msg: &Message) -> String {
+    let alias = msg.trace.elicited_id.trim();
+    if alias.is_empty() || alias == msg.sequence_number.trim() {
+        return String::new();
+    }
+    format!("elicited as {alias}")
+}
+
+/// The correction audit trail for one requirement, empty when never corrected.
+fn trace_history_for(msg: &Message) -> String {
+    if msg.trace.revisions.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = msg
+        .trace
+        .revisions
+        .iter()
+        .map(|r| format!("{}>{}", r.from_position, r.to_position))
+        .collect();
+    format!(
+        "Order corrected {} time(s): {} - identity {} unchanged",
+        msg.trace.revisions.len(),
+        parts.join(", "),
+        msg.sequence_number
+    )
+}
+
+/// Which column would raise this requirement's stage, as (field, label, value).
+/// Field is 1 source, 2 design ref, 3 test ref, 0 when nothing further is missing.
+///
+/// The label, the target column and the prefilled value all come from one call, so
+/// what the pane offers cannot drift from what the write path stores.
+///
+/// One field rather than six empty inputs: the staged rule already says which
+/// reference matters next, and showing only that is what keeps the pane simple. The
+/// rest of the RTM row stays reachable through the disclosure toggle.
+fn next_trace_field(msg: &Message) -> (i32, &'static str, String) {
+    match msg.trace_stage() {
+        rs_dma_lib::diagram::TraceStage::Unrecorded => (1, "Source:", msg.trace.source.clone()),
+        rs_dma_lib::diagram::TraceStage::Sourced => {
+            (2, "Design ref:", msg.trace.design_ref.clone())
+        }
+        rs_dma_lib::diagram::TraceStage::Designed => (3, "Test ref:", msg.trace.test_ref.clone()),
+        rs_dma_lib::diagram::TraceStage::Tested => (0, "", String::new()),
     }
 }
 
-/// Restore the message vector to exactly `order` (by id) and renumber to the
-/// matching 1-based global sequence. Used by undo/redo of a reorder action.
-fn apply_message_order(proj: &mut RucdProject, order: &[String]) {
-    proj.messages.sort_by_key(|m| {
-        order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX)
-    });
-    renumber_messages(proj, order);
+/// The diagram-wide headline, always paired with what holds it down.
+///
+/// Taking the minimum over rows means one unrecorded requirement pins the whole
+/// diagram. The blocker has to travel with the number or the headline just looks
+/// like an unexplained bad grade.
+fn project_trace_line_for(proj: &RucdProject) -> String {
+    let report = proj.trace_report();
+    let max = rs_dma_lib::diagram::TraceStage::MAX_NUMBER;
+    if report.total == 0 {
+        return "Trace stage: no requirements recorded yet".to_string();
+    }
+    format!(
+        "Diagram trace stage {}/{} (derived) - {} of {} hold it there, next: {}",
+        report.stage.number(),
+        max,
+        report.blocking_rows,
+        report.total,
+        report.stage.next_step()
+    )
 }
 
-/// Move the message `id` by `displacement` positions in the global message
+/// Print the ordered traceability table: list position, the requirement
+/// identifier, the line it sits on, and whether it has been corrected. Position
+/// and identifier are the two columns that must be allowed to disagree, since a
+/// correction changes the order without retiring the number.
+fn log_traceability(proj: &RucdProject) {
+    if proj.messages.is_empty() {
+        return;
+    }
+    let rows: Vec<String> = proj
+        .traceability_rows()
+        .into_iter()
+        .map(|(pos, spec, svc, corrected)| {
+            format!(
+                "{}:{}]{}{}",
+                pos,
+                spec,
+                svc,
+                if corrected { "*" } else { "" }
+            )
+        })
+        .collect();
+    let report = proj.trace_report();
+    // Never "L{n}": that notation invites a CMMI maturity-level reading, and no
+    // appraisal produced this number.
+    println!(
+        "rust-side: trace stage {}/{} (derived) | {}",
+        report.stage.number(),
+        rs_dma_lib::diagram::TraceStage::MAX_NUMBER,
+        rows.join(" ")
+    );
+    println!(
+        "rust-side:   held at {} by {} row(s), e.g. {}; next step: {}",
+        report.stage.number(),
+        report.blocking_rows,
+        report.blocking_requirement,
+        report.stage.next_step()
+    );
+    if report.coverage.duplicate_ids > 0 {
+        println!(
+            "rust-side: ⚠ {} requirement identifier(s) shared, affecting {} row(s)",
+            report.coverage.duplicate_ids, report.coverage.surplus_rows
+        );
+    }
+    if report.coverage.unnamed_requirements > 0 {
+        println!(
+            "rust-side: ⚠ {} row(s) have no requirement identifier",
+            report.coverage.unnamed_requirements
+        );
+    }
+    if report.coverage.ambiguous_citations > 0 {
+        // Wider than a plain duplicate: a row that keeps its old number as an alias can
+        // collide with another row's live number, so the dotted ids all look unique
+        // while an external citation still resolves to two places.
+        println!(
+            "rust-side: ⚠ {} citation(s) resolve to more than one row",
+            report.coverage.ambiguous_citations
+        );
+    }
+}
+
+/// Move the message `id` by `displacement` positions in the global requirement
 /// order (across all associations). `up` moves toward the start of the list.
-/// Reorders the message vector, renumbers every message to its new 1-based
-/// global position, records one undoable `ReorderMessages` action (holding the
-/// NEW order so undo restores the old vector order and redo reapplies this
-/// one), and re-renders. Returns nothing; logs to stdout.
+///
+/// A reorder is a *correction*, not a renumbering: the vector order changes, the
+/// dotted identities do not, and the move is written into the moved message's
+/// revision history so the file records that someone decided the order was wrong
+/// and what it was changed from and to. Records one undoable `ReorderMessages`
+/// action and re-renders.
 fn move_message_by_displacement(
     win: &MainWindow,
     proj: &Rc<RefCell<RucdProject>>,
@@ -516,18 +844,48 @@ fn move_message_by_displacement(
         new_ids.insert(target, moved);
         (ids, new_ids)
     };
-    {
+    let revision = {
         let mut proj_mut = proj.borrow_mut();
-        // Reorder the message vector to match new_order, then renumber.
-        proj_mut.messages.sort_by_key(|m| {
-            new_order.iter().position(|x| x == &m.id).unwrap_or(usize::MAX)
+        // Reorder only. This deliberately leaves every `sequence_number` alone:
+        // the dotted number is the requirement identity an RTM cites from other
+        // documents, so it has to survive the move that corrects its order.
+        apply_message_order(&mut proj_mut, &new_order);
+        // Record the correction against the message that actually moved, at 1-based
+        // positions so what lands in the file reads like the on-screen order.
+        // Neighbours shift too, but they were not the subject of the decision, and
+        // writing a row for each would bury the one change that was made.
+        let moved_from = old_order
+            .iter()
+            .position(|x| *x == id)
+            .unwrap_or(usize::MAX);
+        let moved_to = new_order
+            .iter()
+            .position(|x| *x == id)
+            .unwrap_or(usize::MAX);
+        match proj_mut.record_reorder(&id, moved_from + 1, moved_to + 1, now_unix()) {
+            Some(revision) => revision,
+            None => {
+                // Only reachable if the message disappeared between the borrow above
+                // and here. The order has already changed, so the vector stays as it
+                // is; skipping the history entry is the safe half, since an undo
+                // record with no revision to remove would corrupt the next undo.
+                println!("rust-side: ⚠ Requirement {} vanished mid-correction", id);
+                return;
+            }
+        }
+    };
+    // Record both orders plus the moved id and its revision, so undo restores the
+    // old sequence *and* removes the audit entry, while redo reapplies the move and
+    // re-adds that entry verbatim (see the undo/redo ReorderMessages arms).
+    hist.borrow_mut()
+        .push(rs_dma_lib::history::Action::ReorderMessages {
+            old_order,
+            new_order,
+            moved_id: id.clone(),
+            revision,
         });
-        renumber_messages(&mut proj_mut, &new_order);
-    }
-    // Record both orders so undo restores the old sequence and redo reapplies
-    // the new one (see the undo/redo ReorderMessages arms).
-    hist.borrow_mut().push(rs_dma_lib::history::Action::ReorderMessages { old_order, new_order });
-    println!("rust-side: ✓ Moved message {}", id);
+    println!("rust-side: ✓ Corrected order of requirement {}", id);
+    log_traceability(&proj.borrow());
     render_all(win, &proj.borrow(), Selection::Message(&id));
 }
 
@@ -564,7 +922,7 @@ fn main() {
     // projects cannot collide with freshly created ids.
     let next_obj_num = Rc::new(RefCell::new(1u32));
     let next_msg_num = Rc::new(RefCell::new(1u32));
-    
+
     render_all(&main_window, &project.borrow(), Selection::None);
 
     // === NEW PROJECT ===
@@ -614,7 +972,9 @@ fn main() {
 
     impl LoadedState {
         fn install(&self, path: &std::path::Path, loaded: RucdProject) {
-            let Some(win) = self.win.upgrade() else { return; };
+            let Some(win) = self.win.upgrade() else {
+                return;
+            };
             *self.project.borrow_mut() = loaded;
             *self.selected_obj_id.borrow_mut() = None;
             *self.selected_msg_id.borrow_mut() = None;
@@ -629,15 +989,31 @@ fn main() {
             // objects/messages never collide with the file.
             let (max_obj, max_msg) = {
                 let pr = self.project.borrow();
-                let mo = pr.objects.iter().filter_map(|o| o.id.strip_prefix("obj").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
-                let mm = pr.messages.iter().filter_map(|m| m.id.strip_prefix("msg_").and_then(|s| s.parse::<u32>().ok())).max().unwrap_or(0);
+                let mo = pr
+                    .objects
+                    .iter()
+                    .filter_map(|o| o.id.strip_prefix("obj").and_then(|s| s.parse::<u32>().ok()))
+                    .max()
+                    .unwrap_or(0);
+                let mm = pr
+                    .messages
+                    .iter()
+                    .filter_map(|m| {
+                        m.id.strip_prefix("msg_")
+                            .and_then(|s| s.parse::<u32>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0);
                 (mo, mm)
             };
             *self.next_obj_num.borrow_mut() = max_obj + 1;
             *self.next_msg_num.borrow_mut() = max_msg + 1;
             // Ingested types live in the project, so they survive save/load.
             *self.ingested_types.borrow_mut() = self.project.borrow().ingested_types.clone();
-            let filename = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Project");
+            let filename = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Project");
             win.set_project_name(filename.into());
             win.set_diagram_file_name(filename.into());
             render_all(&win, &self.project.borrow(), Selection::None);
@@ -667,12 +1043,19 @@ fn main() {
         if path.is_file() {
             match load_project(&path) {
                 Ok(p) => startup_state.install(&path, p),
-                Err(e) => println!("rust-side: \u{2717} Could not open {}: {}", path.display(), e),
+                Err(e) => println!(
+                    "rust-side: \u{2717} Could not open {}: {}",
+                    path.display(),
+                    e
+                ),
             }
         } else {
             // A mistyped path must not silently start an empty session the user
             // then saves over something else.
-            println!("rust-side: \u{2717} Ignored argument, no such file: {}", arg);
+            println!(
+                "rust-side: \u{2717} Ignored argument, no such file: {}",
+                arg
+            );
         }
     }
 
@@ -698,8 +1081,14 @@ fn main() {
             if let Ok(path) = project_path_from_name(&name) {
                 if path.exists() {
                     match load_project(&path) {
-                        Ok(p) => { open_state.install(&path, p); return; }
-                        Err(e) => { println!("rust-side: \u{2717} Load failed: {}", e); return; }
+                        Ok(p) => {
+                            open_state.install(&path, p);
+                            return;
+                        }
+                        Err(e) => {
+                            println!("rust-side: \u{2717} Load failed: {}", e);
+                            return;
+                        }
                     }
                 }
             }
@@ -727,13 +1116,18 @@ fn main() {
             name = win_save.get_project_name().trim().to_string();
         }
         if name.is_empty() || name == "Untitled" {
-            println!("rust-side: \u{2717} Save skipped: type a diagram name in the toolbar field first");
+            println!(
+                "rust-side: \u{2717} Save skipped: type a diagram name in the toolbar field first"
+            );
             return;
         }
         match save_project_by_name(&proj_save.borrow(), &name) {
             Ok(path) => {
                 win_save.set_diagram_file_name(
-                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("diagram").into(),
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("diagram")
+                        .into(),
                 );
                 println!("rust-side: \u{2713} Saved: {}", path.display());
             }
@@ -748,7 +1142,11 @@ fn main() {
     let win_saveas = main_window.clone_strong();
     main_window.on_save_project_as(move || {
         let initial = win_saveas.get_diagram_file_name().trim().to_string();
-        let initial = if initial.is_empty() { "diagram".to_string() } else { initial };
+        let initial = if initial.is_empty() {
+            "diagram".to_string()
+        } else {
+            initial
+        };
         let dialog = rfd::FileDialog::new()
             .add_filter("RUCD", &["rucd"])
             .set_file_name(format!("{}.rucd", initial))
@@ -758,7 +1156,10 @@ fn main() {
             match save_project(&proj_saveas.borrow(), &path) {
                 Ok(_) => {
                     win_saveas.set_diagram_file_name(
-                        path.file_stem().and_then(|s| s.to_str()).unwrap_or("diagram").into(),
+                        path.file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("diagram")
+                            .into(),
                     );
                     println!("rust-side: \u{2713} Saved: {}", path.display());
                 }
@@ -775,59 +1176,76 @@ fn main() {
     let sel_assoc_undo = selected_assoc_id.clone();
     let win_undo = main_window.clone_strong();
     main_window.on_undo_action(move || {
-	let mut hist = hist_undo.borrow_mut();
-	if let Some(action) = hist.undo() {
+        let mut hist = hist_undo.borrow_mut();
+        if let Some(action) = hist.undo() {
             let mut proj = proj_undo.borrow_mut();
             match action {
-		rs_dma_lib::history::Action::CreateDuckType(obj) => {
+                rs_dma_lib::history::Action::CreateDuckType(obj) => {
                     proj.objects.retain(|o| o.id != obj.id);
                     println!("rust-side: ✓ Undo: removed duck-type {}", obj.id);
-		}
-		rs_dma_lib::history::Action::DeleteDuckType { object, removed_associations, removed_messages } => {
+                }
+                rs_dma_lib::history::Action::DeleteDuckType {
+                    object,
+                    removed_associations,
+                    removed_messages,
+                } => {
                     proj.objects.push(object);
                     proj.associations.extend(removed_associations);
                     proj.messages.extend(removed_messages);
                     println!("rust-side: ✓ Undo: restored duck-type");
-		}
-		rs_dma_lib::history::Action::CreateAssociation(assoc) => {
+                }
+                rs_dma_lib::history::Action::CreateAssociation(assoc) => {
                     proj.associations.retain(|a| a.id != assoc.id);
                     println!("rust-side: ✓ Undo: removed association {}", assoc.id);
-		}
-		rs_dma_lib::history::Action::DeleteAssociation(assoc) => {
+                }
+                rs_dma_lib::history::Action::DeleteAssociation(assoc) => {
                     proj.associations.push(assoc);
                     println!("rust-side: ✓ Undo: restored association");
-		}
-		rs_dma_lib::history::Action::CreateMessage(msg) => {
+                }
+                rs_dma_lib::history::Action::CreateMessage(msg) => {
                     proj.messages.retain(|m| m.id != msg.id);
                     println!("rust-side: ✓ Undo: removed message {}", msg.id);
-		}
-		rs_dma_lib::history::Action::DeleteMessage(msg) => {
+                }
+                rs_dma_lib::history::Action::DeleteMessage(msg) => {
                     proj.messages.push(msg);
                     println!("rust-side: ✓ Undo: restored message");
-		}
-		rs_dma_lib::history::Action::MoveDuckType { id, old_x, old_y, .. } => {
+                }
+                rs_dma_lib::history::Action::MoveDuckType {
+                    id, old_x, old_y, ..
+                } => {
                     if let Some(obj) = proj.objects.iter_mut().find(|o| o.id == id) {
-			obj.x = old_x;
-			obj.y = old_y;
-			println!("rust-side: ✓ Undo: moved duck-type {} back", id);
+                        obj.x = old_x;
+                        obj.y = old_y;
+                        println!("rust-side: ✓ Undo: moved duck-type {} back", id);
                     }
-		}
-		rs_dma_lib::history::Action::UpdateDuckType { id, old_object, .. } => {
+                }
+                rs_dma_lib::history::Action::UpdateDuckType { id, old_object, .. } => {
                     if let Some(obj) = proj.objects.iter_mut().find(|o| o.id == id) {
-			*obj = old_object;
-			println!("rust-side: ✓ Undo: restored duck-type {}", id);
+                        *obj = old_object;
+                        println!("rust-side: ✓ Undo: restored duck-type {}", id);
                     }
-		}
-		rs_dma_lib::history::Action::UpdateMessage { id, old_message, .. } => {
+                }
+                rs_dma_lib::history::Action::UpdateMessage {
+                    id, old_message, ..
+                } => {
                     if let Some(msg) = proj.messages.iter_mut().find(|m| m.id == id) {
-			*msg = old_message;
-			println!("rust-side: ✓ Undo: restored message {}", id);
+                        *msg = *old_message;
+                        println!("rust-side: ✓ Undo: restored message {}", id);
                     }
-		}
-			rs_dma_lib::history::Action::ReorderMessages { old_order, .. } => {
+                }
+                rs_dma_lib::history::Action::ReorderMessages {
+                    old_order,
+                    moved_id,
+                    revision,
+                    ..
+                } => {
                     apply_message_order(&mut proj, &old_order);
-			println!("rust-side: ✓ Undo: restored message order");
-		}
+                    // Undo the correction as well as the move, otherwise undoing and
+                    // redoing a reorder leaves the audit trail claiming a change that
+                    // has been taken back.
+                    proj.remove_reorder(&moved_id, &revision);
+                    println!("rust-side: ✓ Undo: restored requirement order");
+                }
             }
             drop(proj);
             *sel_undo.borrow_mut() = None;
@@ -836,7 +1254,7 @@ fn main() {
             // otherwise leave the Properties pane describing a line that is gone.
             *sel_assoc_undo.borrow_mut() = None;
             render_all(&win_undo, &proj_undo.borrow(), Selection::None);
-	}
+        }
     });
 
     // === REDO ===
@@ -847,65 +1265,78 @@ fn main() {
     let sel_assoc_redo = selected_assoc_id.clone();
     let win_redo = main_window.clone_strong();
     main_window.on_redo_action(move || {
-	let mut hist = hist_redo.borrow_mut();
-	if let Some(action) = hist.redo() {
+        let mut hist = hist_redo.borrow_mut();
+        if let Some(action) = hist.redo() {
             let mut proj = proj_redo.borrow_mut();
             match action {
-		rs_dma_lib::history::Action::CreateDuckType(obj) => {
+                rs_dma_lib::history::Action::CreateDuckType(obj) => {
                     proj.objects.push(obj);
                     println!("rust-side: ✓ Redo: restored duck-type");
-		}
-		rs_dma_lib::history::Action::DeleteDuckType { object, .. } => {
+                }
+                rs_dma_lib::history::Action::DeleteDuckType { object, .. } => {
                     proj.objects.retain(|o| o.id != object.id);
                     println!("rust-side: ✓ Redo: removed duck-type {}", object.id);
-		}
-		rs_dma_lib::history::Action::CreateAssociation(assoc) => {
+                }
+                rs_dma_lib::history::Action::CreateAssociation(assoc) => {
                     proj.associations.push(assoc);
                     println!("rust-side: ✓ Redo: restored association");
-		}
-		rs_dma_lib::history::Action::DeleteAssociation(assoc) => {
+                }
+                rs_dma_lib::history::Action::DeleteAssociation(assoc) => {
                     proj.associations.retain(|a| a.id != assoc.id);
                     println!("rust-side: ✓ Redo: removed association {}", assoc.id);
-		}
-		rs_dma_lib::history::Action::CreateMessage(msg) => {
+                }
+                rs_dma_lib::history::Action::CreateMessage(msg) => {
                     proj.messages.push(msg);
                     println!("rust-side: ✓ Redo: restored message");
-		}
-		rs_dma_lib::history::Action::DeleteMessage(msg) => {
+                }
+                rs_dma_lib::history::Action::DeleteMessage(msg) => {
                     proj.messages.retain(|m| m.id != msg.id);
                     println!("rust-side: ✓ Redo: removed message {}", msg.id);
-		}
-		rs_dma_lib::history::Action::MoveDuckType { id, new_x, new_y, .. } => {
+                }
+                rs_dma_lib::history::Action::MoveDuckType {
+                    id, new_x, new_y, ..
+                } => {
                     if let Some(obj) = proj.objects.iter_mut().find(|o| o.id == id) {
-			obj.x = new_x;
-			obj.y = new_y;
-			println!("rust-side: ✓ Redo: moved duck-type {} forward", id);
+                        obj.x = new_x;
+                        obj.y = new_y;
+                        println!("rust-side: ✓ Redo: moved duck-type {} forward", id);
                     }
-		}
-		rs_dma_lib::history::Action::UpdateDuckType { id, new_object, .. } => {
+                }
+                rs_dma_lib::history::Action::UpdateDuckType { id, new_object, .. } => {
                     if let Some(obj) = proj.objects.iter_mut().find(|o| o.id == id) {
-			*obj = new_object;
-			println!("rust-side: ✓ Redo: updated duck-type {}", id);
+                        *obj = new_object;
+                        println!("rust-side: ✓ Redo: updated duck-type {}", id);
                     }
-		}
-		rs_dma_lib::history::Action::UpdateMessage { id, new_message, .. } => {
+                }
+                rs_dma_lib::history::Action::UpdateMessage {
+                    id, new_message, ..
+                } => {
                     if let Some(msg) = proj.messages.iter_mut().find(|m| m.id == id) {
-			*msg = new_message;
-			println!("rust-side: ✓ Redo: updated message {}", id);
+                        *msg = *new_message;
+                        println!("rust-side: ✓ Redo: updated message {}", id);
                     }
-		}
-			rs_dma_lib::history::Action::ReorderMessages { new_order, .. } => {
+                }
+                rs_dma_lib::history::Action::ReorderMessages {
+                    new_order,
+                    moved_id,
+                    revision,
+                    ..
+                } => {
                     apply_message_order(&mut proj, &new_order);
-			println!("rust-side: ✓ Redo: reapplied message order");
-		}
+                    // Re-attach the recorded correction itself, not a fresh one: a
+                    // redo that restamped the time would rewrite history on every
+                    // undo/redo cycle.
+                    proj.add_reorder(&moved_id, &revision);
+                    println!("rust-side: ✓ Redo: reapplied requirement order");
+                }
             }
             drop(proj);
             *sel_redo.borrow_mut() = None;
             *sel_msg_redo.borrow_mut() = None;
             *sel_assoc_redo.borrow_mut() = None;
             render_all(&win_redo, &proj_redo.borrow(), Selection::None);
-	}
-    });    
+        }
+    });
 
     // === INGEST RUST DIRECTORY ===
     let proj4 = project.clone();
@@ -914,26 +1345,24 @@ fn main() {
     let sel_msg4 = selected_msg_id.clone();
     let win4 = main_window.clone_strong();
     main_window.on_ingest_sources(move || {
-        let dialog = rfd::FileDialog::new()
-            .pick_folder();
-        
+        let dialog = rfd::FileDialog::new().pick_folder();
+
         if let Some(path) = dialog {
             println!("rust-side: Scanning directory: {}", path.display());
             let types = ingest_rust_sources(&path).unwrap_or_default();
             println!("rust-side: ✓ Found {} types/traits", types.len());
-            
+
             *types4.borrow_mut() = types;
             *sel4.borrow_mut() = None;
             *sel_msg4.borrow_mut() = None;
-            
+
             // Persist into the project so Ingest survives Save/Open.
             proj4.borrow_mut().ingested_types = types4.borrow().clone();
-            
+
             // Update UI with ALL ingested type names (was fixed 4 slots).
             let types_borrow = types4.borrow();
-            let names: Vec<SharedString> = types_borrow.iter()
-                .map(|t| t.name.clone().into())
-                .collect();
+            let names: Vec<SharedString> =
+                types_borrow.iter().map(|t| t.name.clone().into()).collect();
 
             win4.set_ingested_type_names(ModelRc::new(VecModel::from_slice(&names)));
             println!("rust-side: Types available: {}", names.len());
@@ -944,90 +1373,106 @@ fn main() {
     let win_add = main_window.clone_strong();
     let types_add = ingested_types.clone();
     main_window.on_add_object(move || {
-	let types_borrow = types_add.borrow();
-	
-	let names: Vec<SharedString> = types_borrow.iter()
-	    .map(|t| t.name.clone().into())
-	    .collect();
+        let types_borrow = types_add.borrow();
 
-	// Reset wizard state to Step 1
-	win_add.set_dialog_selected_type("".into());
-	win_add.set_dialog_type_input("".into());
-	win_add.set_dialog_fields_input("".into());
-	win_add.set_dialog_services_input("".into());
-	win_add.set_dialog_enums_input("".into());
-	win_add.set_dialog_instantiation_name("".into());
-	win_add.set_dialog_current_step(0);
-	
-	win_add.set_ingested_type_names(ModelRc::new(VecModel::from_slice(&names)));
-	
-	win_add.set_show_type_dialog(true);
-	println!("rust-side: → Duck-Type wizard opened ({} ingested types available)", names.len());
+        let names: Vec<SharedString> = types_borrow.iter().map(|t| t.name.clone().into()).collect();
+
+        // Reset wizard state to Step 1
+        win_add.set_dialog_selected_type("".into());
+        win_add.set_dialog_type_input("".into());
+        win_add.set_dialog_fields_input("".into());
+        win_add.set_dialog_services_input("".into());
+        win_add.set_dialog_enums_input("".into());
+        win_add.set_dialog_instantiation_name("".into());
+        win_add.set_dialog_current_step(0);
+
+        win_add.set_ingested_type_names(ModelRc::new(VecModel::from_slice(&names)));
+
+        win_add.set_show_type_dialog(true);
+        println!(
+            "rust-side: → Duck-Type wizard opened ({} ingested types available)",
+            names.len()
+        );
     });
 
     // === TYPE SELECTION (dynamic: one handler for any ingested type) ===
     let win_sel = main_window.clone_strong();
     let _types_sel = ingested_types.clone();
     main_window.on_ingested_type_selected(move |name| {
-	win_sel.set_dialog_selected_type(name);
+        win_sel.set_dialog_selected_type(name);
     });
 
     // Pre-fill fields/services/enums from the selected ingested type.
     let win_pre = main_window.clone_strong();
     let types_pre = ingested_types.clone();
     main_window.on_prefill_ingested(move |name| {
-	let borrowed = types_pre.borrow();
-	if let Some(t) = borrowed.iter().find(|t| t.name == name.as_str()) {
-	    let fields_str = t.fields.iter()
-		.map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
-		.collect::<Vec<_>>()
-		.join(", ");
-	    let services_str = t.services.iter()
-		.map(|s| s.name.clone())
-		.collect::<Vec<_>>()
-		.join(", ");
-	    let enums_str = t.enums.iter()
-		.map(|e| format!("{}: {}", e.name, e.variants.join(", ")))
-		.collect::<Vec<_>>()
-		.join("; ");
-	    win_pre.set_dialog_fields_input(fields_str.into());
-	    win_pre.set_dialog_services_input(services_str.into());
-	    win_pre.set_dialog_enums_input(enums_str.into());
-	}
+        let borrowed = types_pre.borrow();
+        if let Some(t) = borrowed.iter().find(|t| t.name == name.as_str()) {
+            let fields_str = t
+                .fields
+                .iter()
+                .map(|f| {
+                    if f.ty.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{}: {}", f.name, f.ty)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let services_str = t
+                .services
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let enums_str = t
+                .enums
+                .iter()
+                .map(|e| format!("{}: {}", e.name, e.variants.join(", ")))
+                .collect::<Vec<_>>()
+                .join("; ");
+            win_pre.set_dialog_fields_input(fields_str.into());
+            win_pre.set_dialog_services_input(services_str.into());
+            win_pre.set_dialog_enums_input(enums_str.into());
+        }
     });
 
     // === WIZARD NAVIGATION ===
     let win_prev = main_window.clone_strong();
     main_window.on_wizard_previous_step(move || {
-	let current = win_prev.get_dialog_current_step();
-	if current > 0 {
+        let current = win_prev.get_dialog_current_step();
+        if current > 0 {
             win_prev.set_dialog_current_step(current - 1);
-	}
+        }
     });
 
     let win_next = main_window.clone_strong();
     main_window.on_wizard_next_step(move || {
-	let current = win_next.get_dialog_current_step();
-	if current < 4 {
+        let current = win_next.get_dialog_current_step();
+        if current < 4 {
             win_next.set_dialog_current_step(current + 1);
-	    // Logged so a scripted run can tell "Enter advanced the wizard" from
-	    // "Enter did nothing", which a screenshot alone cannot prove.
-	    println!("rust-side: \u{2192} Duck-Type wizard step {} of 5", current + 2);
-	}
+            // Logged so a scripted run can tell "Enter advanced the wizard" from
+            // "Enter did nothing", which a screenshot alone cannot prove.
+            println!(
+                "rust-side: \u{2192} Duck-Type wizard step {} of 5",
+                current + 2
+            );
+        }
     });
 
     // === DIALOG CANCELLED ===
     let win_cancel = main_window.clone_strong();
     main_window.on_dialog_cancelled(move || {
-	win_cancel.set_show_type_dialog(false);
-	win_cancel.set_dialog_current_step(0);
-	win_cancel.set_dialog_type_input("".into());
-	win_cancel.set_dialog_fields_input("".into());
-	win_cancel.set_dialog_services_input("".into());
-	win_cancel.set_dialog_enums_input("".into());
-	win_cancel.set_dialog_instantiation_name("".into());
-	win_cancel.set_dialog_selected_type("".into());
-	println!("rust-side: ✗ Duck-Type wizard cancelled");
+        win_cancel.set_show_type_dialog(false);
+        win_cancel.set_dialog_current_step(0);
+        win_cancel.set_dialog_type_input("".into());
+        win_cancel.set_dialog_fields_input("".into());
+        win_cancel.set_dialog_services_input("".into());
+        win_cancel.set_dialog_enums_input("".into());
+        win_cancel.set_dialog_instantiation_name("".into());
+        win_cancel.set_dialog_selected_type("".into());
+        println!("rust-side: ✗ Duck-Type wizard cancelled");
     });
 
     // === DIALOG CONFIRMED (Create Duck-Type) ===
@@ -1040,79 +1485,88 @@ fn main() {
     let types_ingest_for_confirm = ingested_types.clone();
 
     main_window.on_dialog_confirmed(move || {
-	let selected_type = win_confirm.get_dialog_selected_type().to_string();
-	let custom_type = win_confirm.get_dialog_type_input().to_string();
-	let fields_str = win_confirm.get_dialog_fields_input().to_string();
-	let services_str = win_confirm.get_dialog_services_input().to_string();
-	let enums_str = win_confirm.get_dialog_enums_input().to_string();
-	let inst_name = win_confirm.get_dialog_instantiation_name().to_string();
+        let selected_type = win_confirm.get_dialog_selected_type().to_string();
+        let custom_type = win_confirm.get_dialog_type_input().to_string();
+        let fields_str = win_confirm.get_dialog_fields_input().to_string();
+        let services_str = win_confirm.get_dialog_services_input().to_string();
+        let enums_str = win_confirm.get_dialog_enums_input().to_string();
+        let inst_name = win_confirm.get_dialog_instantiation_name().to_string();
 
-	// Use custom type if provided, otherwise use selected ingested type
-	let final_type_name = if !custom_type.trim().is_empty() {
+        // Use custom type if provided, otherwise use selected ingested type
+        let final_type_name = if !custom_type.trim().is_empty() {
             custom_type.trim().to_string()
-	} else if !selected_type.is_empty() {
+        } else if !selected_type.is_empty() {
             selected_type.clone()
-	} else {
+        } else {
             println!("rust-side: ⚠ No type selected or entered");
             return;
-	};
+        };
 
-	if inst_name.trim().is_empty() {
+        if inst_name.trim().is_empty() {
             println!("rust-side: ⚠ Instantiation name is required");
             return;
-	}
+        }
 
-	// Parse comma-separated fields ("name" or "name: ty")
-	let fields = parse_fields_input(&fields_str);
-	let services = parse_services_input(&services_str);
+        // Parse comma-separated fields ("name" or "name: ty")
+        let fields = parse_fields_input(&fields_str);
+        let services = parse_services_input(&services_str);
 
-	// Parse enums: groups separated by ';', each "Name: V1, V2".
-	// David's bound: variant names only, no discriminants.
-	let enums: Vec<RustEnum> = enums_str
+        // Parse enums: groups separated by ';', each "Name: V1, V2".
+        // David's bound: variant names only, no discriminants.
+        let enums: Vec<RustEnum> = enums_str
             .split(';')
             .map(|g| g.trim().to_string())
             .filter(|g| !g.is_empty())
             .filter_map(|g| {
-	        let mut parts = g.splitn(2, ':');
-	        let name = parts.next()?.trim().to_string();
-	        let variants = parts.next()
-	            .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
-	            .unwrap_or_default();
-	        if name.is_empty() { return None; }
-	        Some(RustEnum { name, variants })
+                let mut parts = g.splitn(2, ':');
+                let name = parts.next()?.trim().to_string();
+                let variants = parts
+                    .next()
+                    .map(|v| {
+                        v.split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(RustEnum { name, variants })
             })
             .collect();
 
-	// Merge with any enums seeded from the ingested type (prefill path puts
-	// them into enums_str already, so this is just the wizard-input path).
-	let seeded: Vec<RustEnum> = {
-	    let borrowed = types_ingest_for_confirm.borrow();
-	    if selected_type.is_empty() {
-	        Vec::new()
-	    } else {
-	        borrowed.iter()
-	            .find(|t| t.name == selected_type)
-	            .map(|t| t.enums.clone())
-	            .unwrap_or_default()
-	    }
-	};
-	let mut merged = seeded;
-	for e in enums {
-	    if !merged.iter().any(|m| m.name == e.name) {
-	        merged.push(e);
-	    }
-	}
+        // Merge with any enums seeded from the ingested type (prefill path puts
+        // them into enums_str already, so this is just the wizard-input path).
+        let seeded: Vec<RustEnum> = {
+            let borrowed = types_ingest_for_confirm.borrow();
+            if selected_type.is_empty() {
+                Vec::new()
+            } else {
+                borrowed
+                    .iter()
+                    .find(|t| t.name == selected_type)
+                    .map(|t| t.enums.clone())
+                    .unwrap_or_default()
+            }
+        };
+        let mut merged = seeded;
+        for e in enums {
+            if !merged.iter().any(|m| m.name == e.name) {
+                merged.push(e);
+            }
+        }
 
-	let display_name = format!("{}: {}", inst_name.trim(), final_type_name);
+        let display_name = format!("{}: {}", inst_name.trim(), final_type_name);
 
-	let obj_num = *next_obj_confirm.borrow_mut();
-	*next_obj_confirm.borrow_mut() = obj_num + 1;
+        let obj_num = *next_obj_confirm.borrow_mut();
+        *next_obj_confirm.borrow_mut() = obj_num + 1;
 
-	let mut proj_mut = proj_confirm.borrow_mut();
-	let row = ((obj_num - 1) / 4) as f64;
-	let col = ((obj_num - 1) % 4) as f64;
+        let mut proj_mut = proj_confirm.borrow_mut();
+        let row = ((obj_num - 1) / 4) as f64;
+        let col = ((obj_num - 1) % 4) as f64;
 
-	let new_obj = ObjectInstantiation {
+        let new_obj = ObjectInstantiation {
             id: format!("obj{}", obj_num),
             name: display_name,
             type_name: final_type_name,
@@ -1125,37 +1579,40 @@ fn main() {
             y: 100.0 + (row * 150.0),
             width: 160.0,
             height: 90.0,
-	};
+        };
 
-	println!("rust-side: ✓ Added duck-type: {}", new_obj.name);
-	proj_mut.objects.push(new_obj.clone());
-	drop(proj_mut);
+        println!("rust-side: ✓ Added duck-type: {}", new_obj.name);
+        proj_mut.objects.push(new_obj.clone());
+        drop(proj_mut);
 
-	// Push to history for unlimited undo
-	{
+        // Push to history for unlimited undo
+        {
             let mut hist = hist_confirm.borrow_mut();
             hist.push(rs_dma_lib::history::Action::CreateDuckType(new_obj));
-	}
+        }
 
-	// Reset wizard state
-	win_confirm.set_show_type_dialog(false);
-	win_confirm.set_dialog_current_step(0);
-	win_confirm.set_dialog_type_input("".into());
-	win_confirm.set_dialog_fields_input("".into());
-	win_confirm.set_dialog_services_input("".into());
-	win_confirm.set_dialog_enums_input("".into());
-	win_confirm.set_dialog_instantiation_name("".into());
-	win_confirm.set_dialog_selected_type("".into());
+        // Reset wizard state
+        win_confirm.set_show_type_dialog(false);
+        win_confirm.set_dialog_current_step(0);
+        win_confirm.set_dialog_type_input("".into());
+        win_confirm.set_dialog_fields_input("".into());
+        win_confirm.set_dialog_services_input("".into());
+        win_confirm.set_dialog_enums_input("".into());
+        win_confirm.set_dialog_instantiation_name("".into());
+        win_confirm.set_dialog_selected_type("".into());
 
-	// Auto-layout and render
-	layout_objects_internal(&proj_confirm, &hist_confirm);
-	// A new object invalidates any message selection: clear it so the
-	// pane does not keep a stale editor open.
-	*sel_msg_confirm.borrow_mut() = None;
-	let sel = sel_confirm.borrow().clone();
-	render_all(&win_confirm, &proj_confirm.borrow(), sel.as_deref().map_or(Selection::None, Selection::Object));
+        // Auto-layout and render
+        layout_objects_internal(&proj_confirm, &hist_confirm);
+        // A new object invalidates any message selection: clear it so the
+        // pane does not keep a stale editor open.
+        *sel_msg_confirm.borrow_mut() = None;
+        let sel = sel_confirm.borrow().clone();
+        render_all(
+            &win_confirm,
+            &proj_confirm.borrow(),
+            sel.as_deref().map_or(Selection::None, Selection::Object),
+        );
     });
-
 
     // === ASSOCIATION CREATION (click 2 objects) ===
     let _proj6 = project.clone();
@@ -1178,7 +1635,7 @@ fn main() {
     main_window.on_object_clicked(move |obj_id: slint::SharedString| {
         let id = obj_id.to_string();
         let is_assoc_mode = win6b.get_creating_association();
-        
+
         if is_assoc_mode {
             let source = assoc_src2.borrow().clone();
             if let Some(source) = source {
@@ -1193,16 +1650,20 @@ fn main() {
                     render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
-                
+
                 let mut proj_mut = proj6b.borrow_mut();
-                
+
                 // Check if association already exists
-                let exists = proj_mut.associations.iter()
-                    .any(|a| (a.source_id == source && a.target_id == target) ||
-                             (a.source_id == target && a.target_id == source));
-                
+                let exists = proj_mut.associations.iter().any(|a| {
+                    (a.source_id == source && a.target_id == target)
+                        || (a.source_id == target && a.target_id == source)
+                });
+
                 if exists {
-                    println!("rust-side: ⚠ Association already exists between {} and {}", source, target);
+                    println!(
+                        "rust-side: ⚠ Association already exists between {} and {}",
+                        source, target
+                    );
                     drop(proj_mut);
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
@@ -1211,7 +1672,7 @@ fn main() {
                     render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
-                
+
                 let new_assoc = Association {
                     id: format!("assoc_{}_{}", source, target),
                     source_id: source.clone(),
@@ -1220,8 +1681,10 @@ fn main() {
                 proj_mut.associations.push(new_assoc.clone());
                 let new_assoc_id = new_assoc.id.clone();
                 drop(proj_mut);
-                hist6b.borrow_mut().push(rs_dma_lib::history::Action::CreateAssociation(new_assoc));
-                
+                hist6b
+                    .borrow_mut()
+                    .push(rs_dma_lib::history::Action::CreateAssociation(new_assoc));
+
                 println!("rust-side: ✓ Created association: {} → {}", source, target);
                 win6b.set_creating_association(false);
                 *assoc_src2.borrow_mut() = None;
@@ -1231,7 +1694,11 @@ fn main() {
                 // Keep the line the user just drew highlighted, so the next
                 // Message press provably targets it instead of some other one.
                 *sel_assoc6b.borrow_mut() = Some(new_assoc_id.clone());
-                render_all(&win6b, &proj6b.borrow(), Selection::Association(&new_assoc_id));
+                render_all(
+                    &win6b,
+                    &proj6b.borrow(),
+                    Selection::Association(&new_assoc_id),
+                );
             } else {
                 // First object clicked
                 *assoc_src2.borrow_mut() = Some(id.clone());
@@ -1241,7 +1708,7 @@ fn main() {
                 *sel_msg6b.borrow_mut() = None;
                 *sel_assoc6b.borrow_mut() = None;
                 println!("rust-side: → Selected first object: {}", id);
-                
+
                 // Highlight the selected object
                 render_all(&win6b, &proj6b.borrow(), Selection::Object(&id));
             }
@@ -1277,7 +1744,10 @@ fn main() {
             let exists = proj.borrow().associations.iter().any(|a| a.id == assoc_id);
             if !exists {
                 // Stale model entry: ignore it rather than guess a different line.
-                println!("rust-side: \u{26a0} Association {} not found; ignored", assoc_id);
+                println!(
+                    "rust-side: \u{26a0} Association {} not found; ignored",
+                    assoc_id
+                );
                 return;
             }
 
@@ -1293,7 +1763,10 @@ fn main() {
                     render_all(&win, &proj.borrow(), Selection::Message(&id));
                 }
                 None => {
-                    println!("rust-side: \u{26a0} Association {} vanished before the message was added", assoc_id);
+                    println!(
+                        "rust-side: \u{26a0} Association {} vanished before the message was added",
+                        assoc_id
+                    );
                     *sel_assoc.borrow_mut() = Some(assoc_id.to_string());
                     render_all(&win, &proj.borrow(), Selection::Association(assoc_id));
                 }
@@ -1317,12 +1790,18 @@ fn main() {
             let owner = message_owner_assoc(&msg_sel_proj.borrow(), &id);
             match owner {
                 Some(assoc_id) => {
-                    println!("rust-side: \u{2713} Message clicked in Message mode, targeting {}", assoc_id);
+                    println!(
+                        "rust-side: \u{2713} Message clicked in Message mode, targeting {}",
+                        assoc_id
+                    );
                     msg_click_place(&assoc_id);
                     return;
                 }
                 None => {
-                    println!("rust-side: \u{26a0} Message {} no longer exists; cleared", id);
+                    println!(
+                        "rust-side: \u{26a0} Message {} no longer exists; cleared",
+                        id
+                    );
                     *sel_msg_sel.borrow_mut() = None;
                     msg_sel_win.set_creating_message(false);
                     render_all(&msg_sel_win, &msg_sel_proj.borrow(), Selection::None);
@@ -1361,6 +1840,27 @@ fn main() {
         };
         let new_service = msg_edit_win.get_msg_edit_service_name().trim().to_string();
         let want_reversed = msg_edit_win.get_msg_edit_reversed();
+        let want_id = msg_edit_win.get_msg_edit_sequence_id().trim().to_string();
+        let next_field = msg_edit_win.get_msg_trace_next_field();
+        let next_value = msg_edit_win.get_msg_edit_next_value().trim().to_string();
+        // All six stay editable through the disclosure toggle; the next-step field
+        // writes the same column, so both paths must resolve to one value.
+        let mut trace_in = rs_dma_lib::diagram::Traceability {
+            source: msg_edit_win.get_msg_edit_source().trim().to_string(),
+            design_ref: msg_edit_win.get_msg_edit_design_ref().trim().to_string(),
+            test_ref: msg_edit_win.get_msg_edit_test_ref().trim().to_string(),
+            rationale: msg_edit_win.get_msg_edit_rationale().trim().to_string(),
+            owner: msg_edit_win.get_msg_edit_owner().trim().to_string(),
+            status: msg_edit_win.get_msg_edit_status().trim().to_string(),
+            ..Default::default()
+        };
+        match next_field {
+            1 => trace_in.source = next_value.clone(),
+            2 => trace_in.design_ref = next_value.clone(),
+            3 => trace_in.test_ref = next_value.clone(),
+            // Nothing outstanding: the top stage is reached and no next field exists.
+            _ => {}
+        }
 
         // Compute the new message outside any project borrow, then mutate.
         let updated = {
@@ -1377,6 +1877,63 @@ fn main() {
             let is_reversed = old.source_object_id == assoc.target_id;
             let mut new_message = old.clone();
             new_message.service_name = new_service;
+
+            // Requirement identity. Rejected rather than repaired: the dotted number is
+            // a citation other documents rely on, so a bad edit must not silently
+            // renumber the row. An unchanged id is the common case and is skipped so no
+            // spurious history entry is written.
+            let trimmed = want_id.trim();
+            if trimmed != old.sequence_number.trim() {
+                let Some(canonical) = canonical_sequence(trimmed) else {
+                    println!(
+                        "rust-side: ⚠ Rejected requirement id {trimmed:?}: use dot-separated positive numbers with no leading zero (e.g. 1, 2.1, 3.2.4)"
+                    );
+                    // Render first, then write the reason: re-rendering clears the
+                    // slot, and the typed id is about to vanish from the field, so the
+                    // pane has to say why rather than only the console.
+                    render_all(&msg_edit_win, &proj, Selection::Message(&id));
+                    msg_edit_win.set_trace_disclaimer(SharedString::from(
+                        "Rejected id: use dot-separated positive numbers, no leading zero (1, 2.1, 3.2.4)",
+                    ));
+                    return;
+                };
+                if !sequence_is_free(&proj, trimmed, &id) {
+                    println!(
+                        "rust-side: ⚠ Rejected requirement id {trimmed:?}: another message already uses it"
+                    );
+                    render_all(&msg_edit_win, &proj, Selection::Message(&id));
+                    msg_edit_win.set_trace_disclaimer(SharedString::from(format!(
+                        "Rejected id {canonical}: already used by another message"
+                    )));
+                    return;
+                }
+                // First change of an original number: keep the ancestor so a citation
+                // to the old id still resolves. Never overwritten after that.
+                if new_message.trace.elicited_id.trim().is_empty() {
+                    new_message.trace.elicited_id = old.sequence_number.trim().to_string();
+                }
+                new_message.sequence_number = canonical.clone();
+                println!(
+                    "rust-side: ✓ Requirement id {} -> {canonical} (elicited as {})",
+                    old.sequence_number,
+                    new_message.trace.elicited_id
+                );
+            }
+
+            // Record fields, preserving the revision trail which the UI never edits.
+            trace_in.revisions = old.trace.revisions.clone();
+            trace_in.elicited_id = new_message.trace.elicited_id.clone();
+            let before = old.trace_stage();
+            new_message.trace = trace_in;
+            let after = new_message.trace_stage();
+            if after != before {
+                println!(
+                    "rust-side: ✓ Trace stage {} -> {} (derived)",
+                    before.number(),
+                    after.number()
+                );
+            }
+
             if want_reversed != is_reversed {
                 // Flip direction by swapping the endpoints, exactly the
                 // inverse of the forward construction in on_add_message.
@@ -1396,8 +1953,8 @@ fn main() {
         }
         msg_edit_hist.borrow_mut().push(rs_dma_lib::history::Action::UpdateMessage {
             id: id.clone(),
-            old_message: updated.0,
-            new_message: updated.1,
+            old_message: Box::new(updated.0),
+            new_message: Box::new(updated.1),
         });
         println!("rust-side: ✓ Updated message {}", id);
         render_all(&msg_edit_win, &msg_edit_proj.borrow(), Selection::Message(&id));
@@ -1425,7 +1982,14 @@ fn main() {
     let down_hist = reorder_hist.clone();
     let down_sel = sel_reorder.clone();
     main_window.on_move_message_down(move |displacement: i32| {
-        move_message_by_displacement(&down_win, &down_proj, &down_hist, &down_sel, displacement, false);
+        move_message_by_displacement(
+            &down_win,
+            &down_proj,
+            &down_hist,
+            &down_sel,
+            displacement,
+            false,
+        );
     });
     // The shared bindings above are only used to derive the per-closure
     // clones; drop them so clippy does not flag them as unused.
@@ -1468,13 +2032,19 @@ fn main() {
                 return;
             }
         }
-        obj_edit_hist.borrow_mut().push(rs_dma_lib::history::Action::UpdateDuckType {
-            id: id.clone(),
-            old_object,
-            new_object,
-        });
+        obj_edit_hist
+            .borrow_mut()
+            .push(rs_dma_lib::history::Action::UpdateDuckType {
+                id: id.clone(),
+                old_object,
+                new_object,
+            });
         println!("rust-side: ✓ Updated duck-type {}", id);
-        render_all(&obj_edit_win, &obj_edit_proj.borrow(), Selection::Object(&id));
+        render_all(
+            &obj_edit_win,
+            &obj_edit_proj.borrow(),
+            Selection::Object(&id),
+        );
     });
 
     // === MESSAGE MODE ===
@@ -1544,7 +2114,11 @@ fn main() {
             *msg_sel_obj2.borrow_mut() = None;
             *msg_sel_msg2.borrow_mut() = None;
             println!("rust-side: \u{2713} Selected association: {}", want_id);
-            render_all(&msg_window2, &msg_proj2.borrow(), Selection::Association(&want_id));
+            render_all(
+                &msg_window2,
+                &msg_proj2.borrow(),
+                Selection::Association(&want_id),
+            );
             return;
         }
 
@@ -1572,81 +2146,193 @@ fn main() {
         hist7.borrow_mut().clear();
         *next_msg7.borrow_mut() = 10;
         {
-        let mut pb = proj7.borrow_mut();
-        
-        // Create 3 objects in triangle layout
-        pb.objects.push(ObjectInstantiation {
-            id: "A".into(),
-            name: "A: App".into(),
-            type_name: "App".into(),
-	    instantiation_name: "A".into(),
-	    fields: vec![],
-	    services: vec![],
-	    enums: vec![],
-            is_trait: false,
-            x: 300.0,
-            y: 100.0,
-            width: 150.0,
-            height: 80.0,
-        });
-        pb.objects.push(ObjectInstantiation {
-            id: "B".into(),
-            name: "B: Database".into(),
-            type_name: "Database".into(),
-	    instantiation_name: "B".into(),
-	    fields: vec![],
-	    services: vec![],
-	    enums: vec![],
-            is_trait: false,
-            x: 100.0,
-            y: 400.0,
-            width: 150.0,
-            height: 80.0,
-        });
-        pb.objects.push(ObjectInstantiation {
-            id: "C".into(),
-            name: "C: Cache".into(),
-            type_name: "Cache".into(),
-	    instantiation_name: "C".into(),
-	    fields: vec![],
-	    services: vec![],
-	    enums: vec![],
-            is_trait: false,
-            x: 500.0,
-            y: 400.0,
-            width: 150.0,
-            height: 80.0,
-        });
-        
-        // Create 3 associations: (A,B), (B,C), (C,A)
-        pb.associations.push(Association { id: "AB".into(), source_id: "A".into(), target_id: "B".into() });
-        pb.associations.push(Association { id: "BC".into(), source_id: "B".into(), target_id: "C".into() });
-        pb.associations.push(Association { id: "CA".into(), source_id: "C".into(), target_id: "A".into() });
-        
-        // Create 9 messages: 3 per association
-        pb.messages.push(Message { id: "msg1".into(), association_id: "AB".into(), sequence_number: "1.1".into(), service_name: "message1".into(), source_object_id: "A".into(), target_object_id: "B".into() });
-        pb.messages.push(Message { id: "msg2".into(), association_id: "AB".into(), sequence_number: "2.1".into(), service_name: "message2".into(), source_object_id: "A".into(), target_object_id: "B".into() });
-        pb.messages.push(Message { id: "msg3".into(), association_id: "AB".into(), sequence_number: "3.1".into(), service_name: "message3".into(), source_object_id: "A".into(), target_object_id: "B".into() });
-        
-        pb.messages.push(Message { id: "msg4".into(), association_id: "BC".into(), sequence_number: "1.2".into(), service_name: "message4".into(), source_object_id: "B".into(), target_object_id: "C".into() });
-        pb.messages.push(Message { id: "msg5".into(), association_id: "BC".into(), sequence_number: "2.2".into(), service_name: "message5".into(), source_object_id: "B".into(), target_object_id: "C".into() });
-        pb.messages.push(Message { id: "msg6".into(), association_id: "BC".into(), sequence_number: "3.2".into(), service_name: "message6".into(), source_object_id: "B".into(), target_object_id: "C".into() });
-        
-        pb.messages.push(Message { id: "msg7".into(), association_id: "CA".into(), sequence_number: "1.3".into(), service_name: "message7".into(), source_object_id: "C".into(), target_object_id: "A".into() });
-        pb.messages.push(Message { id: "msg8".into(), association_id: "CA".into(), sequence_number: "2.3".into(), service_name: "message8".into(), source_object_id: "C".into(), target_object_id: "A".into() });
-        pb.messages.push(Message { id: "msg9".into(), association_id: "CA".into(), sequence_number: "3.3".into(), service_name: "message9".into(), source_object_id: "C".into(), target_object_id: "A".into() });
-        
-        drop(pb);
-        *sel7b.borrow_mut() = None;
-        *sel_msg7b.borrow_mut() = None;
-        *sel_assoc7b.borrow_mut() = None;
-        // The sample brings its own lines; an armed mode from the previous
-        // diagram would immediately place a message on a sample line the user
-        // never chose.
-        win7.set_creating_message(false);
-        win7.set_creating_association(false);
-        render_all(&win7, &proj7.borrow(), Selection::None);
-        println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
+            let mut pb = proj7.borrow_mut();
+
+            // Create 3 objects in triangle layout
+            pb.objects.push(ObjectInstantiation {
+                id: "A".into(),
+                name: "A: App".into(),
+                type_name: "App".into(),
+                instantiation_name: "A".into(),
+                fields: vec![],
+                services: vec![],
+                enums: vec![],
+                is_trait: false,
+                x: 300.0,
+                y: 100.0,
+                width: 150.0,
+                height: 80.0,
+            });
+            pb.objects.push(ObjectInstantiation {
+                id: "B".into(),
+                name: "B: Database".into(),
+                type_name: "Database".into(),
+                instantiation_name: "B".into(),
+                fields: vec![],
+                services: vec![],
+                enums: vec![],
+                is_trait: false,
+                x: 100.0,
+                y: 400.0,
+                width: 150.0,
+                height: 80.0,
+            });
+            pb.objects.push(ObjectInstantiation {
+                id: "C".into(),
+                name: "C: Cache".into(),
+                type_name: "Cache".into(),
+                instantiation_name: "C".into(),
+                fields: vec![],
+                services: vec![],
+                enums: vec![],
+                is_trait: false,
+                x: 500.0,
+                y: 400.0,
+                width: 150.0,
+                height: 80.0,
+            });
+
+            // Create 3 associations: (A,B), (B,C), (C,A)
+            pb.associations.push(Association {
+                id: "AB".into(),
+                source_id: "A".into(),
+                target_id: "B".into(),
+            });
+            pb.associations.push(Association {
+                id: "BC".into(),
+                source_id: "B".into(),
+                target_id: "C".into(),
+            });
+            pb.associations.push(Association {
+                id: "CA".into(),
+                source_id: "C".into(),
+                target_id: "A".into(),
+            });
+
+            // Create 9 messages: 3 per association
+            // Nine messages, three per association, but numbered across the whole
+            // diagram rather than restarted per line. Per-line counting is what made
+            // three separate requirements all claim `1`: a number two messages share
+            // traces to neither. The mix of depths also shows the label solver that a
+            // one-digit id and a four-digit id are the same kind of object.
+            pb.messages.push(sample_message(
+                "msg1",
+                "AB",
+                "1",
+                "message1",
+                "A",
+                "B",
+                "Discovery workshop, AP-clerk",
+                "Blueprint 4.1",
+                "TC-AP-001",
+                "D. Marceau",
+                "Approved",
+                "Clerk must see the PO total before approving.",
+            ));
+            pb.messages.push(sample_message(
+                "msg2",
+                "AB",
+                "2.1",
+                "message2",
+                "A",
+                "B",
+                "Discovery workshop, AP-clerk",
+                "Blueprint 4.2",
+                "",
+                "",
+                "Draft",
+                "",
+            ));
+            pb.messages.push(sample_message(
+                "msg3", "AB", "3", "message3", "B", "A", "", "", "", "", "", "",
+            ));
+
+            pb.messages.push(sample_message(
+                "msg4",
+                "BC",
+                "4",
+                "message4",
+                "B",
+                "C",
+                "Policy FIN-AP-003",
+                "Blueprint 4.2.1",
+                "TC-FIN-AP-003-01",
+                "AP lead",
+                "In Progress",
+                "Three-way match before payment.",
+            ));
+            pb.messages.push(sample_message(
+                "msg5",
+                "BC",
+                "5.1.2",
+                "message5",
+                "B",
+                "C",
+                "Policy FIN-AP-003",
+                "Blueprint 4.2.2",
+                "",
+                "",
+                "",
+                "",
+            ));
+            pb.messages.push(sample_message(
+                "msg6", "BC", "6", "message6", "C", "B", "", "", "", "", "", "",
+            ));
+
+            pb.messages.push(sample_message(
+                "msg7",
+                "CA",
+                "7",
+                "message7",
+                "C",
+                "A",
+                "Interview 2026-11-04",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ));
+            pb.messages.push(sample_message(
+                "msg8",
+                "CA",
+                "8.3",
+                "message8",
+                "A",
+                "C",
+                "Interview 2026-11-04",
+                "Blueprint 5.1",
+                "TC-CA-014",
+                "",
+                "",
+                "",
+            ));
+            pb.messages.push(sample_message(
+                "msg9",
+                "CA",
+                "9.2.4.1.3",
+                "message9",
+                "C",
+                "A",
+                "Interview 2026-11-04",
+                "Blueprint 5.2",
+                "TC-CA-015",
+                "D. Marceau",
+                "Blocked",
+                "Deep id proves the parser has no depth limit.",
+            ));
+
+            drop(pb);
+            *sel7b.borrow_mut() = None;
+            *sel_msg7b.borrow_mut() = None;
+            *sel_assoc7b.borrow_mut() = None;
+            // The sample brings its own lines; an armed mode from the previous
+            // diagram would immediately place a message on a sample line the user
+            // never chose.
+            win7.set_creating_message(false);
+            win7.set_creating_association(false);
+            render_all(&win7, &proj7.borrow(), Selection::None);
+            println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
         }
     });
 
@@ -1664,7 +2350,11 @@ fn main() {
         // pane keeps at most one editor, so drop it here.
         *sel_msg8.borrow_mut() = None;
         let sel = sel8.borrow().clone();
-        render_all(&win8, &project.borrow(), sel.as_deref().map_or(Selection::None, Selection::Object));
+        render_all(
+            &win8,
+            &project.borrow(),
+            sel.as_deref().map_or(Selection::None, Selection::Object),
+        );
     });
 
     println!("rust-side: Ready! Features:");
@@ -1673,8 +2363,45 @@ fn main() {
     println!("rust-side:   • Association: Click mode, then select source→destination");
     println!("rust-side:   • Message: Click mode, then select association (TODO)");
     println!("rust-side:   • Sample Objects: Demo triangle with 9 messages");
-    
+
     main_window.run().expect("Event loop error");
+}
+
+/// A sample message with its RTM row filled in. Kept positional because twelve
+/// arguments read badly; the field order matches the matrix columns so a missing
+/// value is obvious rather than silently in the wrong slot.
+#[allow(clippy::too_many_arguments)]
+fn sample_message(
+    id: &str,
+    assoc: &str,
+    seq: &str,
+    svc: &str,
+    src: &str,
+    tgt: &str,
+    source: &str,
+    design_ref: &str,
+    test_ref: &str,
+    owner: &str,
+    status: &str,
+    rationale: &str,
+) -> Message {
+    Message {
+        id: id.to_string(),
+        association_id: assoc.to_string(),
+        sequence_number: seq.to_string(),
+        service_name: svc.to_string(),
+        source_object_id: src.to_string(),
+        target_object_id: tgt.to_string(),
+        trace: rs_dma_lib::Traceability {
+            source: source.to_string(),
+            design_ref: design_ref.to_string(),
+            test_ref: test_ref.to_string(),
+            owner: owner.to_string(),
+            status: status.to_string(),
+            rationale: rationale.to_string(),
+            ..Default::default()
+        },
+    }
 }
 
 /// Build a message on `assoc_id`, record it, and return the new message's id.
@@ -1712,12 +2439,9 @@ fn create_message_on(
 
     let msg_id = {
         let mut proj_mut = proj.borrow_mut();
-        let msg_count = proj_mut
-            .messages
-            .iter()
-            .filter(|m| m.association_id == assoc_id)
-            .count();
-        let seq_num = format!("{}.1", msg_count + 1);
+        // A whole-diagram allocation, not a per-line count. The number is the
+        // requirement's identity, so two lines must never both hand out `1`.
+        let seq_num = next_sequence_number(&proj_mut);
         let n = *next_msg.borrow();
         *next_msg.borrow_mut() = n + 1;
         let id = format!("msg_{}", n);
@@ -1728,14 +2452,22 @@ fn create_message_on(
             service_name: service_name.clone(),
             source_object_id: source_id,
             target_object_id: target_id,
+            // A new requirement starts as an identity only. The matrix columns
+            // get filled in from the Properties pane; inventing a source here
+            // would put words in the elicitation record that nobody said.
+            trace: Default::default(),
         };
         proj_mut.messages.push(new_msg.clone());
         // The association id is in the line on purpose: "my message went on the
         // wrong line" is only diagnosable if the log says which line it chose.
-        println!("rust-side: \u{2713} Message created: {} \u{2192} {} on {}", seq_num, service_name, assoc_id);
+        println!(
+            "rust-side: \u{2713} Message created: {} \u{2192} {} on {}",
+            seq_num, service_name, assoc_id
+        );
         Some((id, new_msg))
     }?;
-    hist.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(msg_id.1));
+    hist.borrow_mut()
+        .push(rs_dma_lib::history::Action::CreateMessage(msg_id.1));
     Some(msg_id.0)
 }
 
@@ -1765,13 +2497,15 @@ struct LabelLayout {
 impl LabelLayout {
     /// Solved boxes for the labels belonging to association `gi`, in a
     /// deterministic order so the chip scan cannot depend on map iteration.
-    fn label_boxes(&self, gi: usize) -> Vec<LabelBox> {
-        let mut boxes: Vec<LabelBox> = self
+    fn label_boxes(&self, gi: usize) -> Vec<Obb> {
+        let mut boxes: Vec<Obb> = self
             .plans
             .iter()
             .filter(|p| p.frame == gi)
             .map(|p| p.box_(&self.frames[gi]))
             .collect();
+        // Every box here shares one rotation, so a plain world sort is both
+        // stable and independent of how `plans` happens to be ordered.
         boxes.sort_by(|a, b| {
             a.cy.partial_cmp(&b.cy)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -1807,7 +2541,9 @@ fn plan_message_labels(proj: &RucdProject) -> LabelLayout {
 
     let mut assocs: Vec<AssocGeom> = Vec::new();
     for assoc in &proj.associations {
-        let Some((src, tgt)) = find_association_endpoints(proj, assoc) else { continue };
+        let Some((src, tgt)) = find_association_endpoints(proj, assoc) else {
+            continue;
+        };
         let dx = tgt.0 - src.0;
         let dy = tgt.1 - src.1;
         let length = ((dx * dx) + (dy * dy)).sqrt();
@@ -1835,7 +2571,9 @@ fn plan_message_labels(proj: &RucdProject) -> LabelLayout {
     let mut plans: Vec<LabelPlan> = Vec::new();
     let mut msg_meta: Vec<(usize, SharedString, SharedString, bool)> = Vec::new();
     for (mi, msg) in proj.messages.iter().enumerate() {
-        let Some(gi) = assocs.iter().position(|g| g.id == msg.association_id) else { continue };
+        let Some(gi) = assocs.iter().position(|g| g.id == msg.association_id) else {
+            continue;
+        };
         let g = &assocs[gi];
         // A message runs against its association when its source is the
         // association's target.
@@ -1845,14 +2583,25 @@ fn plan_message_labels(proj: &RucdProject) -> LabelLayout {
         // angle` is a multiple of PI, so its cosine is +/-1 with no wrapping
         // ambiguity: positive means the frame's +x runs source -> target.
         let frame_follows_raw = (g.raw_angle - g.frame.angle).cos() > 0.0;
-        let arrow_points_left = if is_reversed { frame_follows_raw } else { !frame_follows_raw };
+        let arrow_points_left = if is_reversed {
+            frame_follows_raw
+        } else {
+            !frame_follows_raw
+        };
 
         // Stack index within this association, counting only the messages
         // before it in sequence order.
-        let below = proj.messages.iter().take(mi)
-            .filter(|m| m.association_id == msg.association_id).count() as f64;
-        let count = proj.messages.iter()
-            .filter(|m| m.association_id == msg.association_id).count() as f64;
+        let below = proj
+            .messages
+            .iter()
+            .take(mi)
+            .filter(|m| m.association_id == msg.association_id)
+            .count() as f64;
+        let count = proj
+            .messages
+            .iter()
+            .filter(|m| m.association_id == msg.association_id)
+            .count() as f64;
         let anchor = (below - (count - 1.0) / 2.0) * LABEL_PITCH;
 
         let seq_w = chip_w(&msg.sequence_number, 12.0);
@@ -1900,34 +2649,50 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
         Selection::Association(id) => Some(id),
         _ => None,
     };
-    let objects: Vec<CanvasObject> = proj.objects.iter().map(|obj| {
-        let attrs_text = obj.fields.iter()
-            .map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let svc_text = obj.services.iter()
-            .map(|s| s.name.clone())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let enum_text = obj.enums.iter()
-            .map(|e| format!("{} {{ {} }}", e.name, e.variants.join(", ")))
-            .collect::<Vec<_>>()
-            .join("\n");
+    let objects: Vec<CanvasObject> = proj
+        .objects
+        .iter()
+        .map(|obj| {
+            let attrs_text = obj
+                .fields
+                .iter()
+                .map(|f| {
+                    if f.ty.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{}: {}", f.name, f.ty)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let svc_text = obj
+                .services
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let enum_text = obj
+                .enums
+                .iter()
+                .map(|e| format!("{} {{ {} }}", e.name, e.variants.join(", ")))
+                .collect::<Vec<_>>()
+                .join("\n");
 
-        CanvasObject {
-            id: obj.id.clone().into(),
-            name: obj.name.clone().into(),
-            type_name: obj.type_name.clone().into(),
-            x: obj.x as f32,
-            y: obj.y as f32,
-            w: obj.width as f32,
-            h: obj.height as f32,
-            selected: Some(obj.id.as_str()) == selected_id,
-            attrs_text: attrs_text.into(),
-            svc_text: svc_text.into(),
-            enum_text: enum_text.into(),
-        }
-    }).collect();
+            CanvasObject {
+                id: obj.id.clone().into(),
+                name: obj.name.clone().into(),
+                type_name: obj.type_name.clone().into(),
+                x: obj.x as f32,
+                y: obj.y as f32,
+                w: obj.width as f32,
+                h: obj.height as f32,
+                selected: Some(obj.id.as_str()) == selected_id,
+                attrs_text: attrs_text.into(),
+                svc_text: svc_text.into(),
+                enum_text: enum_text.into(),
+            }
+        })
+        .collect();
     window.set_canvas_objects(ModelRc::new(VecModel::from_slice(&objects)));
 
     // --- Association frames and label layout ---
@@ -1939,35 +2704,49 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     // the solver spaced out.
     let layout = plan_message_labels(proj);
 
-    let assocs: Vec<CanvasAssoc> = layout.assocs.iter().enumerate().map(|(gi, g)| {
-        // Solved boxes for this line's labels, so the angle chip can be put
-        // clear of them instead of on the fixed pitch the old code assumed.
-        let boxes = layout.label_boxes(gi);
-        let lean = layout.lean(gi);
-        // Put the chip on whichever side of the line the stack is not leaning
-        // on; a centred stack has no side, so it gets the conventional one.
-        let side = if lean.abs() < 1.0 { -1.0 } else { -lean.signum() };
-        let chip_offset =
-            solve_angle_chip(&g.frame, &boxes, &layout.object_rects, side);
-        let text = angle_chip_text(g.frame.angle_deg);
-        let chip_w_px = chip_w(&text, 12.0);
-        let is_sel = matches!(selection, Selection::Association(id) if id == g.id);
-        // In Message mode every other line advertises itself as clickable, so
-        // the armed state is visible instead of something to remember.
-        let candidate = !is_sel && window.get_creating_message();
+    let assocs: Vec<CanvasAssoc> = layout
+        .assocs
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            // Solved boxes for this line's labels, so the angle chip can be put
+            // clear of them instead of on the fixed pitch the old code assumed.
+            let boxes = layout.label_boxes(gi);
+            let lean = layout.lean(gi);
+            // Put the chip on whichever side of the line the stack is not leaning
+            // on; a centred stack has no side, so it gets the conventional one.
+            let side = if lean.abs() < 1.0 {
+                -1.0
+            } else {
+                -lean.signum()
+            };
+            let chip_offset = solve_angle_chip(&g.frame, &boxes, &layout.object_rects, side);
+            let text = angle_chip_text(g.frame.angle_deg);
+            let chip_w_px = chip_w(&text, 12.0);
+            let is_sel = matches!(selection, Selection::Association(id) if id == g.id);
+            // In Message mode every other line advertises itself as clickable, so
+            // the armed state is visible instead of something to remember.
+            let candidate = !is_sel && window.get_creating_message();
 
-        CanvasAssoc {
-            id: g.id.clone().into(),
-            x: g.frame.mid_x as f32,
-            y: g.frame.mid_y as f32,
-            len: g.frame.length as f32,
-            angle: g.frame.angle_deg as f32,
-            sel_state: if is_sel { 1 } else if candidate { 2 } else { 0 },
-            chip_text: text.into(),
-            chip_w: chip_w_px as f32,
-            chip_offset: chip_offset as f32,
-        }
-    }).collect();
+            CanvasAssoc {
+                id: g.id.clone().into(),
+                x: g.frame.mid_x as f32,
+                y: g.frame.mid_y as f32,
+                len: g.frame.length as f32,
+                angle: g.frame.angle_deg as f32,
+                sel_state: if is_sel {
+                    1
+                } else if candidate {
+                    2
+                } else {
+                    0
+                },
+                chip_text: text.into(),
+                chip_w: chip_w_px as f32,
+                chip_offset: chip_offset as f32,
+            }
+        })
+        .collect();
     window.set_canvas_assocs(ModelRc::new(VecModel::from_slice(&assocs)));
 
     let msgs: Vec<CanvasMsg> = layout
@@ -2001,14 +2780,20 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     match selected_assoc.and_then(|id| proj.associations.iter().find(|a| a.id == id)) {
         Some(a) => {
             let name = |oid: &str| {
-                proj.objects.iter()
+                proj.objects
+                    .iter()
                     .find(|o| o.id == oid)
                     .map(|o| o.name.clone())
                     .unwrap_or_else(|| oid.to_string())
             };
-            window.set_selected_assoc_label(format!("{} -> {}", name(&a.source_id), name(&a.target_id)).into());
+            window.set_selected_assoc_label(
+                format!("{} -> {}", name(&a.source_id), name(&a.target_id)).into(),
+            );
             window.set_selected_assoc_msg_count(
-                proj.messages.iter().filter(|m| m.association_id == a.id).count() as i32,
+                proj.messages
+                    .iter()
+                    .filter(|m| m.association_id == a.id)
+                    .count() as i32,
             );
         }
         None => {
@@ -2017,12 +2802,34 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
         }
     }
 
-    println!("rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",
-        objects.len(), assocs.len(), msgs.len());
+    println!(
+        "rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",
+        objects.len(),
+        assocs.len(),
+        msgs.len()
+    );
 
     // Update properties panel: exactly one editor is populated at a time.
     // slint-ui shows the message editor iff selected_msg_id != "" and the
     // object editor iff selected_obj_id != "" && selected_msg_id == "".
+    //
+    // Trace readout is set here rather than per branch. The project headline
+    // always exists (an empty diagram says so in words), and the per-requirement
+    // fields start cleared so no branch can leave a stage on screen for a message
+    // that is no longer selected. Only Selection::Message below fills them.
+    window.set_project_trace_line(project_trace_line_for(proj).into());
+    window.set_msg_edit_sequence_id("".into());
+    window.set_msg_trace_line("".into());
+    window.set_msg_trace_history("".into());
+    window.set_msg_trace_next_label("".into());
+    window.set_msg_edit_next_value("".into());
+    window.set_msg_trace_next_field(0);
+    window.set_msg_edit_source("".into());
+    window.set_msg_edit_design_ref("".into());
+    window.set_msg_edit_test_ref("".into());
+    window.set_msg_edit_rationale("".into());
+    window.set_msg_edit_owner("".into());
+    window.set_msg_edit_status("".into());
     match selection {
         Selection::None => {
             window.set_selected_obj_id("".into());
@@ -2083,9 +2890,39 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                     .is_some_and(|a| msg.source_object_id == a.target_id);
                 window.set_selected_msg_id(msg.id.clone().into());
                 window.set_msg_edit_service_name(msg.service_name.clone().into());
+                window.set_msg_edit_sequence_id(msg.sequence_number.clone().into());
+                window.set_msg_trace_line(trace_line_for(msg).into());
+                // One identity line: the correction trail, plus the original
+                // elicitation number when it differs, so a citation to an old id from
+                // a previous document resolves to this row without opening the file.
+                let mut identity = trace_history_for(msg);
+                let alias = elicited_alias_for(msg);
+                if !alias.is_empty() {
+                    if !identity.is_empty() {
+                        identity.push_str("; ");
+                    }
+                    identity.push_str(&alias);
+                }
+                window.set_msg_trace_history(identity.into());
+                // The next-step field: label, target column, and current value, all
+                // from the same source so what the user sees is what gets written.
+                let (field, label, value) = next_trace_field(msg);
+                window.set_msg_trace_next_field(field);
+                window.set_msg_trace_next_label(label.into());
+                window.set_msg_edit_next_value(value.into());
+                window.set_msg_edit_source(msg.trace.source.clone().into());
+                window.set_msg_edit_design_ref(msg.trace.design_ref.clone().into());
+                window.set_msg_edit_test_ref(msg.trace.test_ref.clone().into());
+                window.set_msg_edit_rationale(msg.trace.rationale.clone().into());
+                window.set_msg_edit_owner(msg.trace.owner.clone().into());
+                window.set_msg_edit_status(msg.trace.status.clone().into());
                 window.set_msg_edit_reversed(reversed);
                 // Current 1-based global position in the whole message list.
-                let pos = proj.messages.iter().position(|m| m.id == msg.id).unwrap_or(0);
+                let pos = proj
+                    .messages
+                    .iter()
+                    .position(|m| m.id == msg.id)
+                    .unwrap_or(0);
                 window.set_msg_edit_sequence((pos + 1) as i32);
                 window.set_msg_edit_new_sequence((pos + 1) as i32);
             } else {
@@ -2173,13 +3010,16 @@ fn message_owner_assoc(proj: &RucdProject, msg_id: &str) -> Option<String> {
         .map(|m| m.association_id.clone())
 }
 
-fn find_association_endpoints(proj: &RucdProject, assoc: &Association) -> Option<((f64, f64), (f64, f64))> {
+fn find_association_endpoints(
+    proj: &RucdProject,
+    assoc: &Association,
+) -> Option<((f64, f64), (f64, f64))> {
     let src = proj.objects.iter().find(|o| o.id == assoc.source_id)?;
     let tgt = proj.objects.iter().find(|o| o.id == assoc.target_id)?;
-    
+
     let src_center = (src.x + src.width / 2.0, src.y + src.height / 2.0);
     let tgt_center = (tgt.x + tgt.width / 2.0, tgt.y + tgt.height / 2.0);
-    
+
     Some((src_center, tgt_center))
 }
 
@@ -2194,7 +3034,10 @@ fn layout_objects_internal(
             println!("rust-side:  No objects to layout");
             return;
         }
-        proj.objects.iter().map(|o| (o.id.clone(), o.x, o.y)).collect()
+        proj.objects
+            .iter()
+            .map(|o| (o.id.clone(), o.x, o.y))
+            .collect()
     };
 
     // Canvas geometry mirrors MainWindow in mainwindow.slint:
@@ -2212,7 +3055,10 @@ fn layout_objects_internal(
     // already restores old_x/old_y and redo re-applies new_x/new_y.
     let after: Vec<(String, f64, f64)> = {
         let proj = project.borrow();
-        proj.objects.iter().map(|o| (o.id.clone(), o.x, o.y)).collect()
+        proj.objects
+            .iter()
+            .map(|o| (o.id.clone(), o.x, o.y))
+            .collect()
     };
     let mut hist = history.borrow_mut();
     for (id, old_x, old_y) in &before {
@@ -2229,7 +3075,10 @@ fn layout_objects_internal(
         }
     }
 
-    println!("rust-side: ✓ Layout: {} objects, equal-gravity n-body simulation", count);
+    println!(
+        "rust-side: ✓ Layout: {} objects, equal-gravity n-body simulation",
+        count
+    );
 }
 
 #[cfg(test)]
@@ -2260,8 +3109,14 @@ mod tests {
         let p = proj_with_assocs(&["a1", "a2", "a3"]);
         // The selection is honoured both armed and unarmed, and is not the first
         // association, which is exactly the case the old code got wrong.
-        assert_eq!(message_target_assoc(&p, Some("a2"), false), Ok("a2".to_string()));
-        assert_eq!(message_target_assoc(&p, Some("a3"), true), Ok("a3".to_string()));
+        assert_eq!(
+            message_target_assoc(&p, Some("a2"), false),
+            Ok("a2".to_string())
+        );
+        assert_eq!(
+            message_target_assoc(&p, Some("a3"), true),
+            Ok("a3".to_string())
+        );
     }
 
     #[test]
@@ -2335,9 +3190,14 @@ mod tests {
     #[test]
     fn folded_angle_never_flips_text() {
         use std::f64::consts::PI;
-        for deg in [-270.0_f64, -180.0, -135.0, -90.0, 0.0, 90.0, 91.0, 135.0, 180.0, 270.0, 359.0] {
+        for deg in [
+            -270.0_f64, -180.0, -135.0, -90.0, 0.0, 90.0, 91.0, 135.0, 180.0, 270.0, 359.0,
+        ] {
             let folded = fold_angle_rad(deg.to_radians());
-            assert!(folded > -PI / 2.0 - 1e-9 && folded <= PI / 2.0 + 1e-9, "{deg} -> {folded}");
+            assert!(
+                folded > -PI / 2.0 - 1e-9 && folded <= PI / 2.0 + 1e-9,
+                "{deg} -> {folded}"
+            );
             // Folding preserves the line direction, modulo a half turn.
             let raw = deg.to_radians();
             let dot = raw.cos() * folded.cos() + raw.sin() * folded.sin();
@@ -2410,7 +3270,11 @@ mod tests {
             assert_eq!((x.along, x.normal), (y.along, y.normal), "{} drifted", x.id);
             assert!(x.normal.abs() <= MAX_NORMAL + 1e-6);
             let max_along = (frames[x.frame].half_len * MAX_ALONG_RATIO - x.w / 2.0).max(0.0);
-            assert!(x.along.abs() <= max_along + 1e-6, "{} slid off its line", x.id);
+            assert!(
+                x.along.abs() <= max_along + 1e-6,
+                "{} slid off its line",
+                x.id
+            );
         }
     }
 
@@ -2455,6 +3319,7 @@ mod tests {
             service_name: svc.to_string(),
             source_object_id: src.to_string(),
             target_object_id: tgt.to_string(),
+            trace: Default::default(),
         }
     }
 
@@ -2471,9 +3336,21 @@ mod tests {
             obj("C", 520.0, 400.0),
         ];
         p.associations = vec![
-            Association { id: "ab".into(), source_id: "A".into(), target_id: "B".into() },
-            Association { id: "bc".into(), source_id: "B".into(), target_id: "C".into() },
-            Association { id: "ca".into(), source_id: "C".into(), target_id: "A".into() },
+            Association {
+                id: "ab".into(),
+                source_id: "A".into(),
+                target_id: "B".into(),
+            },
+            Association {
+                id: "bc".into(),
+                source_id: "B".into(),
+                target_id: "C".into(),
+            },
+            Association {
+                id: "ca".into(),
+                source_id: "C".into(),
+                target_id: "A".into(),
+            },
         ];
         p.messages = vec![
             msg("m1", "ab", "1", "open", "A", "B"),
@@ -2490,7 +3367,11 @@ mod tests {
     fn real_project_layout_has_no_overlapping_labels() {
         let p = triangle_project();
         let layout = plan_message_labels(&p);
-        assert_eq!(layout.plans.len(), p.messages.len(), "a message lost its label");
+        assert_eq!(
+            layout.plans.len(),
+            p.messages.len(),
+            "a message lost its label"
+        );
 
         for i in 0..layout.plans.len() {
             for j in (i + 1)..layout.plans.len() {
@@ -2541,13 +3422,16 @@ mod tests {
             // far side of the diagram would read as belonging to nothing.
             assert!(
                 plan.normal.abs() <= MAX_NORMAL,
-                "{} escaped its line: {}", plan.id, plan.normal
+                "{} escaped its line: {}",
+                plan.id,
+                plan.normal
             );
             let (cx, cy) = f.point(plan.along, plan.normal);
             let (dx, dy) = (cx - f.mid_x, cy - f.mid_y);
             assert!(
                 (dx * dx + dy * dy).sqrt() <= f.half_len + MAX_NORMAL,
-                "{} is nowhere near its line's midpoint", plan.id
+                "{} is nowhere near its line's midpoint",
+                plan.id
             );
         }
     }
@@ -2606,7 +3490,10 @@ mod tests {
         let short = chip_w("1", 12.0);
         let long = chip_w("do_request", 12.0);
         assert!(long > short);
-        assert!(chip_w("", 12.0) >= 12.0, "an empty chip must still be tappable");
+        assert!(
+            chip_w("", 12.0) >= 12.0,
+            "an empty chip must still be tappable"
+        );
     }
 
     #[test]
@@ -2621,7 +3508,9 @@ mod tests {
         // One wide band across the line: every slot within 80px of it is
         // blocked (70 half-height + 9 half chip + 2 gap), so the nearest free
         // slot is the 96px one. Scanning has to reach it rather than give up.
-        let labels = vec![LabelBox { cx: 400.0, cy: 300.0, hw: 500.0, hh: 70.0 }];
+        // One wide band across the line, expressed as a rotated box lying
+        // flat on it (the same shape the solver produces for a real label).
+        let labels = vec![Obb::rotated(400.0, 300.0, 1000.0, 140.0, 0.0)];
         let off = solve_angle_chip(&frame, &labels, &[], -1.0);
         assert!(off < 0.0, "chip crossed to the other side: {off}");
         assert!(
@@ -2672,26 +3561,161 @@ mod tests {
     }
 
     #[test]
-    fn renumber_and_order_helpers_keep_sequence_contiguous() {
+    fn reorder_preserves_dotted_identity() {
+        // The dotted number is a requirement identity, not a display index. A
+        // reorder moves rows and must leave every identity exactly as it was; the
+        // old behaviour of rewriting them to 1,2,3 is the bug this test forbids.
         let mut p = RucdProject::new("test");
         p.messages = vec![
-            Message { id: "m3".into(), association_id: "a1".into(), sequence_number: "3".into(), service_name: "c".into(), source_object_id: "A".into(), target_object_id: "B".into() },
-            Message { id: "m1".into(), association_id: "a1".into(), sequence_number: "1".into(), service_name: "a".into(), source_object_id: "A".into(), target_object_id: "B".into() },
-            Message { id: "m2".into(), association_id: "a1".into(), sequence_number: "2".into(), service_name: "b".into(), source_object_id: "A".into(), target_object_id: "B".into() },
+            Message {
+                id: "m3".into(),
+                association_id: "a1".into(),
+                sequence_number: "3".into(),
+                service_name: "c".into(),
+                source_object_id: "A".into(),
+                target_object_id: "B".into(),
+                trace: Default::default(),
+            },
+            Message {
+                id: "m1".into(),
+                association_id: "a1".into(),
+                sequence_number: "1.2".into(),
+                service_name: "a".into(),
+                source_object_id: "A".into(),
+                target_object_id: "B".into(),
+                trace: Default::default(),
+            },
+            Message {
+                id: "m2".into(),
+                association_id: "a1".into(),
+                sequence_number: "9.4.1".into(),
+                service_name: "b".into(),
+                source_object_id: "A".into(),
+                target_object_id: "B".into(),
+                trace: Default::default(),
+            },
         ];
-        apply_message_order(&mut p, &["m2".to_string(), "m1".to_string(), "m3".to_string()]);
+        apply_message_order(
+            &mut p,
+            &["m2".to_string(), "m1".to_string(), "m3".to_string()],
+        );
         let got: Vec<(String, String)> = p
             .messages
             .iter()
             .map(|m| (m.id.clone(), m.sequence_number.clone()))
             .collect();
+        // New order, same numbers: position and identity are allowed to disagree.
         assert_eq!(
             got,
             vec![
-                ("m2".to_string(), "1".to_string()),
-                ("m1".to_string(), "2".to_string()),
+                ("m2".to_string(), "9.4.1".to_string()),
+                ("m1".to_string(), "1.2".to_string()),
                 ("m3".to_string(), "3".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn parse_sequence_accepts_depth_and_rejects_junk() {
+        // Unbounded depth is a hard requirement; these spellings are the ones a user
+        // will actually type, and each invalid form must fail rather than truncate.
+        assert_eq!(parse_sequence("1"), Some(vec![1]));
+        assert_eq!(parse_sequence("1.2.3.4.5.6"), Some(vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(
+            parse_sequence("  4.1  "),
+            Some(vec![4, 1]),
+            "outer spaces are typing noise"
+        );
+        for bad in [
+            "",
+            "1..2",
+            "1.",
+            ".1",
+            "0",
+            "1.0",
+            "01",
+            "1.2.0",
+            "a",
+            "1.a",
+            "1 ,2",
+            "4294967296",
+        ] {
+            assert_eq!(
+                parse_sequence(bad),
+                None,
+                "{bad:?} must not parse as a requirement id"
+            );
+        }
+    }
+
+    #[test]
+    fn sequence_ids_stay_unique_across_the_diagram() {
+        // Uniqueness is diagram-wide, not per association: two lines both starting a
+        // requirement at 1 is what made the old numbering ambiguous.
+        let mut p = RucdProject::new("test");
+        p.messages = vec![Message {
+            id: "m1".into(),
+            association_id: "a1".into(),
+            sequence_number: "5".into(),
+            service_name: "x".into(),
+            source_object_id: "A".into(),
+            target_object_id: "B".into(),
+            trace: Default::default(),
+        }];
+        assert!(!sequence_is_free(&p, "5", ""), "an id in use is not free");
+        assert!(
+            sequence_is_free(&p, "5", "m1"),
+            "a message may keep its own id"
+        );
+        assert!(sequence_is_free(&p, "5.1", ""), "a new id is free");
+        assert!(!sequence_is_free(&p, "", ""), "empty is not an id");
+        assert!(
+            !sequence_is_free(&p, "01", ""),
+            "a padded spelling is not an id either"
+        );
+        let next = next_sequence_number(&p);
+        assert_eq!(
+            next,
+            "6".to_string(),
+            "allocation continues past the highest base"
+        );
+        assert!(
+            !next.is_empty() && parse_sequence(&next).is_some(),
+            "it returns a usable id"
+        );
+    }
+
+    #[test]
+    fn uniqueness_ignores_spelling_not_just_whitespace() {
+        // "1. 2" and "1.2" are one requirement. Comparing raw strings would call both
+        // free and let two rows claim a single identity, which is the exact defect the
+        // id is supposed to prevent. Uniqueness is defined on the canonical form.
+        let mut p = RucdProject::new("test");
+        p.messages = vec![Message {
+            id: "m1".into(),
+            association_id: "a1".into(),
+            sequence_number: "1.2".into(),
+            service_name: "x".into(),
+            source_object_id: "A".into(),
+            target_object_id: "B".into(),
+            trace: Default::default(),
+        }];
+        assert_eq!(canonical_sequence("1.2"), Some("1.2".into()));
+        assert_eq!(canonical_sequence("  1.2  "), Some("1.2".into()));
+        assert_eq!(
+            canonical_sequence("1.02"),
+            None,
+            "a padded component is not an id"
+        );
+        assert!(!sequence_is_free(&p, "1.2", ""), "exact collision");
+        assert!(
+            !sequence_is_free(&p, " 1.2 ", ""),
+            "surrounding space is noise"
+        );
+        assert!(
+            sequence_is_free(&p, "1.2.1", ""),
+            "a deeper id is a different requirement"
+        );
+        assert!(sequence_is_free(&p, "13", ""), "not a re-spelling of 1.2");
     }
 }

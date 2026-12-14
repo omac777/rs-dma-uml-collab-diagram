@@ -1229,6 +1229,38 @@ export component MainWindow inherits Window {
     // mutually exclusive.
     in-out property <string> selected_msg_id: "";
     in-out property <string> msg_edit_service_name: "";
+    // The dotted requirement identity, edited as text rather than a number: it is
+    // an identifier like FIN-AP-003's cousin, of unbounded dotted depth, not a
+    // counter. The separate position SpinBox is what the reorder controls drive.
+    in-out property <string> msg_edit_sequence_id: "";
+    // Derived RTM stage readout for the selected message: one pre-composed line
+    // ("Trace stage 2/3 (derived) - next step: ..."), composed in Rust so a bare
+    // stage number can never render without its blocker. Never user-settable: a
+    // stage you can type reports intent rather than state.
+    in-out property <string> msg_trace_line: "";
+    in-out property <string> msg_trace_history: "";
+    // The one field that would raise this requirement's stage, labelled by Rust and
+    // written back by Rust. Showing a single next step instead of six empty inputs is
+    // what keeps the pane simple while leaving every RTM column reachable.
+    in-out property <string> msg_trace_next_label: "";
+    in-out property <string> msg_edit_next_value: "";
+    // Which column the next-step input writes: 0 none, 1 source, 2 design, 3 test.
+    // Rust owns this; the UI never sets it, so the label and the target cannot drift.
+    in-out property <int> msg_trace_next_field: 0;
+    // Reveal the remaining RTM columns. Off by default: most edits are one field.
+    in-out property <bool> trace_show_all: false;
+    in-out property <string> msg_edit_source: "";
+    in-out property <string> msg_edit_design_ref: "";
+    in-out property <string> msg_edit_test_ref: "";
+    in-out property <string> msg_edit_rationale: "";
+    in-out property <string> msg_edit_owner: "";
+    in-out property <string> msg_edit_status: "";
+    // Project-wide headline, e.g. "Trace stage 1/3 (derived) - 2 of 9 have no
+    // source recorded". Same rule: the count and its blocker are one string.
+    in-out property <string> project_trace_line: "";
+    // Fixed disclaimer that the stage is derived, not appraised. Kept short enough
+    // for the pane's single note line at 11px; the fuller wording goes to the log.
+    in-out property <string> trace_disclaimer: "Derived stage, not an appraisal";
     in-out property <bool> msg_edit_reversed: false;
     // Global sequence controls: the message's current 1-based position in the
     // whole message list, the displacement notch (SpinBox value, min 1), and
@@ -1398,7 +1430,9 @@ export component MainWindow inherits Window {
         Text { x: 15px; y: 100px; width: properties_width - 30px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; horizontal-alignment: left; color: Theme.fg_secondary; }
         Rectangle { x: 15px; y: 128px; width: properties_width - 30px; height: 1px; background: Theme.border; }
         Text { x: 15px; y: 140px; width: properties_width - 30px; text: "Click an object or an association line"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; horizontal-alignment: left; color: Theme.fg_dim; }
-        Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Cyan boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; }
+        // Bottom note slot. The traceability disclaimer replaces the standing canvas
+        // note while a message is selected, so surfacing it costs no layout height.
+        Text { x: 15px; y: 165px; width: properties_width - 30px; text: selected_msg_id != "" ? trace_disclaimer : "Note: Cyan boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; overflow: elide; }
 
         // Properties-pane editors. `if` (not `visible:`) so a hidden editor
         // leaves the layout tree entirely (T17 lesson). Explicit colors are
@@ -1414,52 +1448,195 @@ export component MainWindow inherits Window {
             alignment: start;
 
             // Message editor: shows when a message label was clicked.
+            //
+            // Laid out with nested layouts rather than absolute y offsets. The pane
+            // carries the RTM row for one requirement, so its field count changes as
+            // the feature grows; hand-placed offsets made each addition a chance to
+            // silently overlap the field below it.
             if (selected_msg_id != "") : Rectangle {
-                height: 300px;
+                height: msg_form.preferred-height + 20px;
                 background: Theme.bg_main;
                 border-width: 1px;
                 border-color: Theme.border;
                 border-radius: 4px;
 
-                Text {
-                    x: 10px; y: 8px;
-                    text: "Message";
-                    font-family: "Atkinson Hyperlegible Mono";
-                    font-size: 13px;
-                    font-weight: 700;
-                    color: Theme.fg_main;
-                }
+                msg_form := VerticalLayout {
+                    x: 10px; y: 10px;
+                    width: parent.width - 20px;
+                    spacing: 5px;
+                    alignment: start;
 
-                Text {
-                    x: 10px; y: 30px;
-                    text: "Service name:";
-                    font-family: "Atkinson Hyperlegible Mono";
-                    font-size: 12px;
-                    font-weight: 400;
-                    color: Theme.fg_secondary;
-                }
-
-                Rectangle {
-                    x: 10px; y: 48px; width: 276px; height: 30px;
-                    background: Theme.bg_main;
-                    border-width: 1px;
-                    border-color: Theme.fg_cyan;
-                    border-radius: 4px;
-                    TextInput {
-                        x: 8px; y: 5px; width: 260px; height: 20px;
-                        text <=> msg_edit_service_name;
-                        accepted => { apply_message_edit(); }
+                    Text {
+                        text: "Message";
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
+                        font-weight: 700;
                         color: Theme.fg_main;
                     }
-                }
 
-                // Direction toggle. Custom chips (not std CheckBox/ComboBox):
-                // explicit Theme colors keep contrast regardless of the OS color scheme.
-                Rectangle {
-                    x: 10px; y: 88px;
-                    width: 136px; height: 28px;
+                    // The dotted requirement identity, not a counter. Free text so
+                    // any depth works: 1, 3.2, 1.2.3.4.5.6.
+                    Text {
+                        text: "Requirement id:";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: Theme.fg_secondary;
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        background: Theme.bg_main;
+                        border-width: 1px;
+                        border-color: Theme.fg_cyan;
+                        border-radius: 4px;
+                        TextInput {
+                            x: 8px; y: 5px;
+                            width: parent.width - 16px; height: 20px;
+                            text <=> msg_edit_sequence_id;
+                            accepted => { apply_message_edit(); }
+                            font-family: "Atkinson Hyperlegible Mono";
+                            font-size: 13px;
+                            color: Theme.fg_main;
+                        }
+                    }
+
+                    Text {
+                        text: "Service name:";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: Theme.fg_secondary;
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        background: Theme.bg_main;
+                        border-width: 1px;
+                        border-color: Theme.fg_cyan;
+                        border-radius: 4px;
+                        TextInput {
+                            x: 8px; y: 5px;
+                            width: parent.width - 16px; height: 20px;
+                            text <=> msg_edit_service_name;
+                            accepted => { apply_message_edit(); }
+                            font-family: "Atkinson Hyperlegible Mono";
+                            font-size: 13px;
+                            color: Theme.fg_main;
+                        }
+                    }
+
+                    // Project headline first: the diagram-wide stage, always with
+                    // the count that holds it there. `if` rather than `visible` so an
+                    // empty line leaves the layout tree instead of reserving a row.
+                    if project_trace_line != "" : Text {
+                        text: project_trace_line;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 11px;
+                        font-weight: 400;
+                        color: Theme.fg_dim;
+                        wrap: word-wrap;
+                    }
+
+                    // This requirement's stage and the one next thing to record, so
+                    // the number is never a dead end.
+                    if msg_trace_line != "" : Text {
+                        text: msg_trace_line;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 11px;
+                        font-weight: 400;
+                        color: Theme.fg_dim;
+                        wrap: word-wrap;
+                    }
+
+                    if msg_trace_history != "" : Text {
+                        text: msg_trace_history;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 11px;
+                        font-weight: 400;
+                        color: Theme.fg_dim;
+                        wrap: word-wrap;
+                    }
+
+                    // The single field that would raise this requirement's stage.
+                    // Pre-filled with its current value, so editing it is a correction
+                    // rather than a blank form. Hidden once the top stage is reached.
+                    if msg_trace_next_field > 0 : HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: msg_trace_next_label;
+                            font-family: "Atkinson Hyperlegible Mono";
+                            font-size: 12px;
+                            font-weight: 400;
+                            color: Theme.fg_secondary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 28px;
+                            background: Theme.bg_main;
+                            border-width: 1px;
+                            border-color: Theme.fg_cyan;
+                            border-radius: 4px;
+                            TextInput {
+                                x: 8px; y: 4px;
+                                width: parent.width - 16px; height: 20px;
+                                text <=> msg_edit_next_value;
+                                accepted => { apply_message_edit(); }
+                                font-family: "Atkinson Hyperlegible Mono";
+                                font-size: 13px;
+                                color: Theme.fg_main;
+                            }
+                        }
+                    }
+
+                    // Remaining RTM columns, off unless asked for. Reachable, so no
+                    // field is unrecordable, but not six empty inputs on every select.
+                    Rectangle {
+                        height: 18px;
+                        Text {
+                            x: 0px; y: 0px;
+                            text: trace_show_all ? "- hide other trace fields" : "+ other trace fields";
+                            font-family: "Atkinson Hyperlegible Mono";
+                            font-size: 11px;
+                            font-weight: 400;
+                            color: Theme.fg_dim;
+                        }
+                        // TouchArea, as everywhere else in this file: Slint has no
+                        // MouseArea. Sized to the row so the whole label is clickable.
+                        TouchArea {
+                            width: parent.width; height: parent.height;
+                            clicked => { trace_show_all = !trace_show_all; }
+                        }
+                    }
+
+                    if trace_show_all : VerticalLayout {
+                        spacing: 4px;
+                        Text { text: "Source:"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_source; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                        Text { text: "Design ref:"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_design_ref; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                        Text { text: "Test ref:"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_test_ref; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                        Text { text: "Rationale:"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_rationale; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                        Text { text: "Owner (asserted):"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_owner; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                        Text { text: "Status (asserted, does not raise the stage):"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; color: Theme.fg_secondary; }
+                        Rectangle { height: 26px; background: Theme.bg_main; border-width: 1px; border-color: Theme.border; border-radius: 4px;
+                            TextInput { x: 8px; y: 3px; width: parent.width - 16px; height: 20px; text <=> msg_edit_status; accepted => { apply_message_edit(); } font-family: "Atkinson Hyperlegible Mono"; font-size: 12px; color: Theme.fg_main; } }
+                    }
+
+                    // Direction toggle. Custom chips (not std CheckBox/ComboBox):
+                    // explicit Theme colors keep contrast regardless of the OS color scheme.
+                    HorizontalLayout {
+                    spacing: 4px;
+                    Rectangle {
+                        width: 136px; height: 28px;
                     background: msg_edit_reversed ? Theme.bg_button : Theme.bg_selected;
                     border-width: 1px;
                     border-color: msg_edit_reversed ? Theme.border : Theme.border_object_selected;
@@ -1476,11 +1653,10 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
-                    TouchArea { clicked => { msg_edit_reversed = false; } }
-                }
-                Rectangle {
-                    x: 148px; y: 88px;
-                    width: 138px; height: 28px;
+                        TouchArea { clicked => { msg_edit_reversed = false; } }
+                    }
+                    Rectangle {
+                        width: 138px; height: 28px;
                     background: msg_edit_reversed ? Theme.bg_selected : Theme.bg_button;
                     border-width: 1px;
                     border-color: msg_edit_reversed ? Theme.border_object_selected : Theme.border;
@@ -1497,37 +1673,37 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
-                    TouchArea { clicked => { msg_edit_reversed = true; } }
-                }
+                        TouchArea { clicked => { msg_edit_reversed = true; } }
+                    }
+                    }
 
-                // --- Global sequence reordering ---
-                // Current position is read-only; the SpinBox sets the
-                // displacement notch and the two buttons move the message that
-                // many slots up/down in the whole message list.
-                Text {
-                    x: 10px; y: 124px;
-                    text: "Sequence: " + msg_edit_sequence;
-                    font-family: "Atkinson Hyperlegible Mono";
-                    font-size: 12px;
-                    font-weight: 400;
-                    color: Theme.fg_secondary;
-                }
-                Text {
-                    x: 150px; y: 124px;
-                    text: "Move by:";
-                    font-family: "Atkinson Hyperlegible Mono";
-                    font-size: 12px;
-                    font-weight: 400;
-                    color: Theme.fg_secondary;
-                }
+                    // --- Requirement-order correction ---
+                    // The position is the order the diagram shows; the id above is
+                    // the identity that order does not change. Moving a row records a
+                    // correction against it instead of renumbering anything.
+                    HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Order: " + msg_edit_sequence;
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: Theme.fg_secondary;
+                    }
+                    Text {
+                        text: "Move by:";
+                        font-family: "Atkinson Hyperlegible Mono";
+                        font-size: 12px;
+                        font-weight: 400;
+                        color: Theme.fg_secondary;
+                    }
 
-                // Custom displacement stepper (− value +). The default style
-                // has no SpinBox, so this mirrors the file's chip aesthetic
-                // with explicit colors for light/dark contrast. Bound to
-                // msg_edit_displacement (min 1); the Move buttons read it.
-                Rectangle {
-                    x: 205px; y: 120px;
-                    width: 82px; height: 28px;
+                    // Custom displacement stepper (- value +). The default style
+                    // has no SpinBox, so this mirrors the file's chip aesthetic
+                    // with explicit colors for light/dark contrast. Bound to
+                    // msg_edit_displacement (min 1); the Move buttons read it.
+                    Rectangle {
+                        width: 82px; height: 28px;
                     background: Theme.bg_main;
                     border-width: 1px;
                     border-color: Theme.fg_cyan;
@@ -1571,32 +1747,36 @@ export component MainWindow inherits Window {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
-                    TouchArea {
-                        x: 60px; width: 22px; height: parent.height;
-                        clicked => { if (msg_edit_displacement < 999) { msg_edit_displacement += 1; } }
+                        TouchArea {
+                            x: 60px; width: 22px; height: parent.height;
+                            clicked => { if (msg_edit_displacement < 999) { msg_edit_displacement += 1; } }
+                        }
                     }
-                }
+                    }
 
-                // Move Up: target = current - displacement. Move Down: +.
-                // Both clamp to the valid range in the rust handler.
-                WizardButton {
-                    x: 10px; y: 160px;
+                    // Move Up: target = current - displacement. Move Down: +.
+                    // Both clamp to the valid range in the rust handler.
+                    HorizontalLayout {
+                    spacing: 4px;
+                    WizardButton {
                     width: 136px;
                     label: "\u{25b2} Move Up";
                     clicked => { move_message_up(msg_edit_displacement); }
                 }
                 WizardButton {
-                    x: 150px; y: 160px;
                     width: 136px;
                     label: "\u{25bc} Move Down";
                     clicked => { move_message_down(msg_edit_displacement); }
+                    }
                 }
 
+                // Apply sits last; its own width is content-based, so the layout
+                // keeps it at the left edge rather than stretching it.
                 WizardButton {
-                    x: 10px; y: 258px;
                     label: "Apply";
                     primary: true;
                     clicked => { apply_message_edit(); }
+                }
                 }
             }
 
