@@ -2181,47 +2181,111 @@ fn main() {
             let mut pb = proj7.borrow_mut();
 
             // Create 3 objects in triangle layout
+            // Each type carries its own fields, services and enums, and no two
+            // types share a member. An empty `vec![]` for all three made the
+            // sample a bare header box, so the compartments the renderer supports
+            // were never exercised and there was nothing to point a message at.
+            // Heights are set close to the compartment-fitted render (34px header
+            // plus the rows) because the model height is what drives association
+            // endpoints and label frames, while Slint grows the drawn box to fit.
             pb.objects.push(ObjectInstantiation {
                 id: "A".into(),
                 name: "A: App".into(),
                 type_name: "App".into(),
                 instantiation_name: "A".into(),
-                fields: vec![],
-                services: vec![],
-                enums: vec![],
+                fields: vec![
+                    RustField {
+                        name: "session".into(),
+                        ty: "SessionToken".into(),
+                    },
+                    RustField {
+                        name: "retry".into(),
+                        ty: "u8".into(),
+                    },
+                ],
+                services: vec![
+                    RustService::named("submit"),
+                    RustService::named("on_result"),
+                    RustService::named("invalidate"),
+                    RustService::named("on_timeout"),
+                ],
+                enums: vec![RustEnum {
+                    name: "UiState".into(),
+                    variants: vec!["Idle".into(), "Pending".into(), "Failed".into()],
+                }],
                 is_trait: false,
                 x: 300.0,
                 y: 100.0,
-                width: 150.0,
-                height: 80.0,
+                width: 170.0,
+                height: 168.0,
             });
             pb.objects.push(ObjectInstantiation {
                 id: "B".into(),
                 name: "B: Database".into(),
                 type_name: "Database".into(),
                 instantiation_name: "B".into(),
-                fields: vec![],
-                services: vec![],
-                enums: vec![],
+                fields: vec![
+                    RustField {
+                        name: "dsn".into(),
+                        ty: "String".into(),
+                    },
+                    RustField {
+                        name: "pool".into(),
+                        ty: "Pool".into(),
+                    },
+                    RustField {
+                        name: "timeout_ms".into(),
+                        ty: "u64".into(),
+                    },
+                ],
+                services: vec![
+                    RustService::named("query"),
+                    RustService::named("write_row"),
+                    RustService::named("notify"),
+                ],
+                enums: vec![RustEnum {
+                    name: "Isolation".into(),
+                    variants: vec![
+                        "ReadCommitted".into(),
+                        "RepeatableRead".into(),
+                        "Serializable".into(),
+                    ],
+                }],
                 is_trait: false,
                 x: 100.0,
                 y: 400.0,
-                width: 150.0,
-                height: 80.0,
+                width: 170.0,
+                height: 184.0,
             });
             pb.objects.push(ObjectInstantiation {
                 id: "C".into(),
                 name: "C: Cache".into(),
                 type_name: "Cache".into(),
                 instantiation_name: "C".into(),
-                fields: vec![],
-                services: vec![],
-                enums: vec![],
+                fields: vec![
+                    RustField {
+                        name: "capacity".into(),
+                        ty: "usize".into(),
+                    },
+                    RustField {
+                        name: "ttl".into(),
+                        ty: "Duration".into(),
+                    },
+                ],
+                services: vec![
+                    RustService::named("get"),
+                    RustService::named("put"),
+                    RustService::named("evict"),
+                ],
+                enums: vec![RustEnum {
+                    name: "Policy".into(),
+                    variants: vec!["Lru".into(), "Lfu".into()],
+                }],
                 is_trait: false,
                 x: 500.0,
                 y: 400.0,
-                width: 150.0,
-                height: 80.0,
+                width: 170.0,
+                height: 168.0,
             });
 
             // Create 3 associations: (A,B), (B,C), (C,A)

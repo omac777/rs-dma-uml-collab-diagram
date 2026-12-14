@@ -1830,6 +1830,9 @@ export component MainWindow inherits Window {
             // Object editor: shows when a duck-type object is selected and no
             // message is selected (mutually exclusive with the message editor).
             if (selected_obj_id != "" && selected_msg_id == "") : Rectangle {
+                // Fixed height, unlike the message card's `preferred-height` binding:
+                // this card still places its children by absolute y offset, so there is
+                // nothing to measure. 250px fits the last row (Apply at y 206 + 32px).
                 height: 250px;
                 background: Theme.bg_main;
                 border-width: 1px;
@@ -1855,13 +1858,17 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
-                    x: 10px; y: 48px; width: 276px; height: 56px;
+                    // Width is relative, not the original 276px. The card is stretched
+                    // to 290px by the layout, so a fixed 276px at x: 10px left 10px on
+                    // the left and 4px on the right, and it would not follow the pane
+                    // if properties_width ever changes.
+                    x: 10px; y: 48px; width: parent.width - 20px; height: 56px;
                     background: Theme.bg_main;
                     border-width: 1px;
                     border-color: Theme.fg_cyan;
                     border-radius: 4px;
                     TextInput {
-                        x: 8px; y: 6px; width: 260px; height: 44px;
+                        x: 8px; y: 6px; width: parent.width - 16px; height: 44px;
                         text <=> obj_edit_attrs;
                         accepted => { apply_object_edit(); }
                         font-family: "Atkinson Hyperlegible Mono";
@@ -1880,13 +1887,13 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
-                    x: 10px; y: 130px; width: 276px; height: 56px;
+                    x: 10px; y: 130px; width: parent.width - 20px; height: 56px;
                     background: Theme.bg_main;
                     border-width: 1px;
                     border-color: Theme.fg_cyan;
                     border-radius: 4px;
                     TextInput {
-                        x: 8px; y: 6px; width: 260px; height: 44px;
+                        x: 8px; y: 6px; width: parent.width - 16px; height: 44px;
                         text <=> obj_edit_services;
                         accepted => { apply_object_edit(); }
                         font-family: "Atkinson Hyperlegible Mono";
