@@ -82,6 +82,331 @@ enum Selection<'a> {
     None,
     Object(&'a str),
     Message(&'a str),
+    Association(&'a str),
+}
+
+// ---------------------------------------------------------------------------
+// Label geometry: one owner for every number the canvas draws.
+//
+// Slint does not measure the message chips any more. Rust computes each chip's
+// width from the monospace advance and the collision solver then spaces out
+// exactly those boxes, so the layout that was resolved and the layout that is
+// painted cannot disagree. That only holds while both sides use these helpers,
+// which is why the widths live here rather than in the .slint file.
+// ---------------------------------------------------------------------------
+
+/// Height of one label row, in px. Matches the chip height in `MessageLabel`
+/// and the angle chip in `AssociationLine`.
+const LABEL_H: f64 = 18.0;
+/// Pitch between two labels stacked on one association's normal: one row plus
+/// a 2px seam, so a clean stack still reads as separate labels.
+const LABEL_PITCH: f64 = 20.0;
+/// Monospace advance per px of font size for "Atkinson Hyperlegible Mono".
+/// 0.6 is the ratio the rendered chips were measured against; it only has to
+/// be stable and slightly generous, because the solver treats the box as
+/// exclusive space. Being generous costs a little density, being tight makes
+/// labels touch.
+const MONO_RATIO: f64 = 0.6;
+/// Horizontal padding inside a chip, in px.
+const CHIP_PAD: f64 = 6.0;
+/// Width of the direction chip's glyph box (the arrow is one wide glyph).
+const DIR_CHIP_W: f64 = 22.0;
+/// Minimum clearance kept between a label and an object rectangle.
+const OBJECT_MARGIN: f64 = 4.0;
+/// Clearance kept between two labels.
+const LABEL_GAP: f64 = 2.0;
+/// Distance from the line to the centre of the first angle-chip slot.
+const CHIP_FIRST_GAP: f64 = 16.0;
+/// How far a label may slide along its association line while resolving
+/// collisions. Past this it stops belonging to the line visually.
+const MAX_ALONG_RATIO: f64 = 0.38;
+/// How far a label may move along the normal. Bounds the solver so a crowded
+/// diagram degrades into overlapping labels instead of a spray of chips.
+const MAX_NORMAL: f64 = 260.0;
+
+/// Width of a chip holding `text` at `size` px in the canvas monospace font.
+fn chip_w(text: &str, size: f64) -> f64 {
+    // Grapheme count by char is fine here: the canvas texts are identifiers,
+    // sequence numbers and the arrow glyph.
+    let chars = text.chars().count() as f64;
+    (chars * size * MONO_RATIO + CHIP_PAD).max(size + CHIP_PAD)
+}
+
+/// Fold an angle in radians into (-90, 90], so canvas text is never upside
+/// down. Two steps rather than a loop, because a loop spins forever on the
+/// exact -90 / 180 boundaries.
+fn fold_angle_rad(mut a: f64) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    a = a.rem_euclid(PI);
+    if a > FRAC_PI_2 {
+        a -= PI;
+    }
+    a
+}
+
+/// A label's home: the association line it hangs off, in canvas coordinates.
+/// `ux` runs along the (folded) line, `un` is the line normal the labels stack
+/// on. Both are derived from the folded angle, which is the angle Slint
+/// rotates by, so an offset here means the same thing in the rendered frame.
+#[derive(Clone, Copy, Debug)]
+struct LabelFrame {
+    mid_x: f64,
+    mid_y: f64,
+    ux_x: f64,
+    ux_y: f64,
+    un_x: f64,
+    un_y: f64,
+    /// Folded angle in radians: what the frame's axes are built from and what
+    /// the box maths uses.
+    angle: f64,
+    angle_deg: f64,
+    half_len: f64,
+    length: f64,
+}
+
+impl LabelFrame {
+    fn new(mid_x: f64, mid_y: f64, angle_raw: f64, length: f64) -> Self {
+        let angle = fold_angle_rad(angle_raw);
+        let (cos, sin) = (angle.cos(), angle.sin());
+        Self {
+            mid_x,
+            mid_y,
+            ux_x: cos,
+            ux_y: sin,
+            un_x: -sin,
+            un_y: cos,
+            angle,
+            angle_deg: angle.to_degrees(),
+            half_len: length / 2.0,
+            length,
+        }
+    }
+
+    /// World position of a point given in this frame's (along, normal) offsets.
+    fn point(&self, along: f64, normal: f64) -> (f64, f64) {
+        (
+            self.mid_x + self.ux_x * along + self.un_x * normal,
+            self.mid_y + self.ux_y * along + self.un_y * normal,
+        )
+    }
+}
+
+/// World-space bounding box of a rotated label, expressed with conservative
+/// half extents. Using an axis-aligned box instead of a true OBB keeps the
+/// solver to four comparisons per pair; it over-estimates overlap for labels
+/// near 45 degrees, which costs a little spacing but never lets two labels
+/// actually touch.
+#[derive(Clone, Copy, Debug)]
+struct LabelBox {
+    cx: f64,
+    cy: f64,
+    hw: f64,
+    hh: f64,
+}
+
+impl LabelBox {
+    /// Box of a `w` x `h` label rotated by `angle_rad` at `(cx, cy)`.
+    fn rotated(cx: f64, cy: f64, w: f64, h: f64, angle_rad: f64) -> Self {
+        let ac = angle_rad.cos().abs();
+        let asin = angle_rad.sin().abs();
+        Self {
+            cx,
+            cy,
+            hw: (w * ac + h * asin) / 2.0,
+            hh: (w * asin + h * ac) / 2.0,
+        }
+    }
+
+    fn overlaps(&self, other: &LabelBox, gap: f64) -> bool {
+        self.cx < other.cx + other.hw + self.hw + gap
+            && other.cx < self.cx + self.hw + other.hw + gap
+            && self.cy < other.cy + other.hh + self.hh + gap
+            && other.cy < self.cy + self.hh + other.hh + gap
+    }
+
+    fn overlaps_rect(&self, x: f64, y: f64, w: f64, h: f64, gap: f64) -> bool {
+        self.overlaps(&LabelBox { cx: x + w / 2.0, cy: y + h / 2.0, hw: w / 2.0, hh: h / 2.0 }, gap)
+    }
+
+    /// Smallest translation that removes the overlap with `other`, as an
+    /// axis-aligned push, or None when they do not overlap.
+    fn min_translation(&self, other: &LabelBox, gap: f64) -> Option<(f64, f64)> {
+        let ox = self.hw + other.hw + gap - (self.cx - other.cx).abs();
+        let oy = self.hh + other.hh + gap - (self.cy - other.cy).abs();
+        if ox <= 0.0 || oy <= 0.0 {
+            return None;
+        }
+        // Push `self` away from `other` along whichever axis needs less motion.
+        let sign = |d: f64| if d >= 0.0 { 1.0 } else { -1.0 };
+        if ox <= oy {
+            Some((sign(self.cx - other.cx) * ox, 0.0))
+        } else {
+            Some((0.0, sign(self.cy - other.cy) * oy))
+        }
+    }
+}
+
+/// One label being placed: its box, where it lives, and the two offsets that
+/// position it. `along` slides it along the association, `normal` moves it
+/// away from the line. `anchor_normal` is where the plain centered stack would
+/// put it, which the solver pulls back towards so resolution stays local.
+#[derive(Clone, Debug)]
+struct LabelPlan {
+    /// Message this label belongs to, so selection survives the solve.
+    id: String,
+    /// Which association's frame positions this label.
+    frame: usize,
+    /// Total chip-group width, and the two text-driven parts of it that Slint
+    /// needs in order to paint the same box.
+    w: f64,
+    seq_w: f64,
+    svc_w: f64,
+    angle_rad: f64,
+    along: f64,
+    normal: f64,
+    anchor_normal: f64,
+}
+
+impl LabelPlan {
+    fn box_(&self, f: &LabelFrame) -> LabelBox {
+        let (cx, cy) = f.point(self.along, self.normal);
+        LabelBox::rotated(cx, cy, self.w, LABEL_H, self.angle_rad)
+    }
+
+    /// Clamp an attempted world translation into the frame's allowed range.
+    /// Motion along the normal is free (that is the requested "gravity around
+    /// the line"); motion along the line is damped, so a label drifts
+    /// sideways only when there is nowhere else to go, and never leaves its
+    /// line's neighbourhood.
+    fn apply(&mut self, f: &LabelFrame, dx: f64, dy: f64) {
+        let along_w = dx * f.ux_x + dy * f.ux_y;
+        let normal_w = dx * f.un_x + dy * f.un_y;
+        let max_along = (f.half_len * MAX_ALONG_RATIO - self.w / 2.0).max(0.0);
+        self.along = (self.along + along_w * 0.4).clamp(-max_along, max_along);
+        self.normal = (self.normal + normal_w).clamp(-MAX_NORMAL, MAX_NORMAL);
+    }
+}
+
+/// How many separation passes to run, and how many of them are pure
+/// separation. The anchor pull is a soft preference and "labels must not
+/// overlap" is the hard one, so the closing passes never pull: a pull that
+/// re-created an overlap used to leave the layout parked on a fixed point where
+/// the push and the pull balanced, i.e. labels still touching.
+const SOLVE_PASSES: usize = 20;
+const SOLVE_RELAX_PASSES: usize = 8;
+
+/// Resolve message label collisions. Labels start in the plain per-line stack
+/// and are then pushed apart: message against message, then label against
+/// object, over a fixed number of passes. Deterministic - no randomness, no
+/// dependence on hash order, a fixed iteration count - so the same project
+/// always renders the same layout.
+///
+/// Association lines are deliberately not treated as obstacles: the user's rule
+/// is that lines may cross and labels may not.
+fn solve_labels(
+    frames: &[LabelFrame],
+    plans: &mut [LabelPlan],
+    objects: &[(f64, f64, f64, f64)],
+) {
+    for pass in 0..SOLVE_PASSES {
+        let mut moved = false;
+
+        // Message vs message. `plans` is built in sequence order, so pushing
+        // the later label by twice as much as the earlier one keeps the front
+        // of a stack stable while its tail makes room.
+        for i in 0..plans.len() {
+            for j in (i + 1)..plans.len() {
+                let fi = plans[i].frame;
+                let fj = plans[j].frame;
+                let bi = plans[i].box_(&frames[fi]);
+                let bj = plans[j].box_(&frames[fj]);
+                let Some((dx, dy)) = bj.min_translation(&bi, LABEL_GAP) else { continue };
+                plans[i].apply(&frames[fi], -dx / 3.0, -dy / 3.0);
+                plans[j].apply(&frames[fj], dx * 2.0 / 3.0, dy * 2.0 / 3.0);
+                moved = true;
+            }
+        }
+
+        // Label vs object: a label must not sit on a box. The push goes out
+        // along the cheapest separating axis, which the frame then reads as
+        // mostly a move away from the line - the gravity-around-the-line look.
+        for p in plans.iter_mut() {
+            let fi = p.frame;
+            let b = p.box_(&frames[fi]);
+            for &(ox, oy, ow, oh) in objects {
+                let ob = LabelBox { cx: ox + ow / 2.0, cy: oy + oh / 2.0, hw: ow / 2.0, hh: oh / 2.0 };
+                let Some((dx, dy)) = b.min_translation(&ob, OBJECT_MARGIN) else { continue };
+                p.apply(&frames[fi], dx, dy);
+                moved = true;
+            }
+        }
+
+        if !moved {
+            break;
+        }
+
+        // Relax back towards the stack anchor, but only after a pass that
+        // actually moved something and only in the early passes: this keeps a
+        // solved layout perfectly still instead of letting it breathe, and stops
+        // the pull canceling out the separation it just paid for.
+        if pass >= SOLVE_RELAX_PASSES {
+            continue;
+        }
+        for p in plans.iter_mut() {
+            let pull = (p.anchor_normal - p.normal) * 0.2;
+            if pull.abs() > 0.01 {
+                p.normal = (p.normal + pull).clamp(-MAX_NORMAL, MAX_NORMAL);
+            }
+        }
+    }
+}
+
+/// The angle chip's text. Rounding happens here so the solver sizes exactly the
+/// string the canvas paints. `round()` keeps the sign of a small negative, which
+/// would paint as "-0 deg", so a rounded zero is written as a plain zero.
+fn angle_chip_text(angle_deg: f64) -> String {
+    let deg = angle_deg.round();
+    let deg = if deg == 0.0 { 0.0 } else { deg };
+    format!("{deg} deg")
+}
+
+/// Offset along `frame`'s normal for its angle chip: the nearest slot that
+/// clears this line's labels and every object, trying the requested side first
+/// and its opposite second, working outward. Scanning for the first free slot
+/// keeps the chip beside its line instead of flinging it to the margin, and it
+/// is what stops the chip landing on top of a stack the solver has just moved.
+///
+/// `preferred_side` is +1 or -1: the plain centered stack used to sit either
+/// side of the line, so the caller asks for the side the labels are *not*
+/// leaning on.
+fn solve_angle_chip(
+    frame: &LabelFrame,
+    labels: &[LabelBox],
+    objects: &[(f64, f64, f64, f64)],
+    preferred_side: f64,
+) -> f64 {
+    let angle_rad = frame.angle_deg.to_radians();
+    let text = angle_chip_text(frame.angle_deg);
+    let w = chip_w(&text, 12.0);
+
+    for k in 0..24 {
+        let mag = CHIP_FIRST_GAP + k as f64 * LABEL_PITCH;
+        for side in [preferred_side, -preferred_side] {
+            let offset = side * mag;
+            let (cx, cy) = frame.point(0.0, offset);
+            let b = LabelBox::rotated(cx, cy, w, LABEL_H, angle_rad);
+            let clear_labels = labels.iter().all(|l| !l.overlaps(&b, LABEL_GAP));
+            let clear_objects = objects
+                .iter()
+                .all(|&(ox, oy, ow, oh)| !b.overlaps_rect(ox, oy, ow, oh, OBJECT_MARGIN));
+            if clear_labels && clear_objects {
+                return offset;
+            }
+        }
+    }
+    // Crowded beyond the search radius: the nearest slot is still the least
+    // bad, and one overlapping chip beats a chip far off its line.
+    preferred_side * CHIP_FIRST_GAP
 }
 
 /// Comma-separated rendering of a field list for the Properties editor:
@@ -230,6 +555,10 @@ fn main() {
     let selected_obj_id = Rc::new(RefCell::new(Option::<String>::None));
     let selected_msg_id = Rc::new(RefCell::new(Option::<String>::None));
     let assoc_source_id = Rc::new(RefCell::new(None::<String>));
+    // Selected association line. Separate from object and message selection: a
+    // message can only be added to a line the user chose, and the chosen line
+    // has to stay visibly highlighted so "which one" is never a guess.
+    let selected_assoc_id = Rc::new(RefCell::new(None::<String>));
     let ingested_types = Rc::new(RefCell::new(Vec::<RustType>::new()));
     // Monotonic counters: never reused, reseeded on Open so loaded
     // projects cannot collide with freshly created ids.
@@ -246,11 +575,13 @@ fn main() {
     let assoc_src1 = assoc_source_id.clone();
     let next_obj1 = next_obj_num.clone();
     let next_msg1 = next_msg_num.clone();
+    let sel_assoc1 = selected_assoc_id.clone();
     let win1 = main_window.clone_strong();
     main_window.on_new_project(move || {
         *proj1.borrow_mut() = RucdProject::new("Untitled");
         *sel1.borrow_mut() = None;
         *sel_msg1.borrow_mut() = None;
+        *sel_assoc1.borrow_mut() = None;
         *assoc_src1.borrow_mut() = None;
         hist1.borrow_mut().clear();
         *next_obj1.borrow_mut() = 1;
@@ -272,6 +603,7 @@ fn main() {
         next_obj_num: Rc<RefCell<u32>>,
         next_msg_num: Rc<RefCell<u32>>,
         assoc_source_id: Rc<RefCell<Option<String>>>,
+        selected_assoc_id: Rc<RefCell<Option<String>>>,
         win: slint::Weak<MainWindow>,
     }
 
@@ -281,6 +613,7 @@ fn main() {
             *self.project.borrow_mut() = loaded;
             *self.selected_obj_id.borrow_mut() = None;
             *self.selected_msg_id.borrow_mut() = None;
+            *self.selected_assoc_id.borrow_mut() = None;
             *self.assoc_source_id.borrow_mut() = None;
             self.history.borrow_mut().clear();
             // Reseed counters above every loaded id so new
@@ -303,6 +636,37 @@ fn main() {
         }
     }
 
+    // === OPEN AT STARTUP ===
+    // `rucd-editor path/to/diagram.rucd` loads a file straight away. Same result
+    // as the toolbar Open, but with no dialog and no name field to type into,
+    // which is what scripted verification needs and what a file-manager
+    // "Open with" or a shell alias already passes as argv.
+    let startup_state = LoadedState {
+        project: project.clone(),
+        selected_obj_id: selected_obj_id.clone(),
+        selected_msg_id: selected_msg_id.clone(),
+        history: history.clone(),
+        ingested_types: ingested_types.clone(),
+        next_obj_num: next_obj_num.clone(),
+        next_msg_num: next_msg_num.clone(),
+        assoc_source_id: assoc_source_id.clone(),
+        selected_assoc_id: selected_assoc_id.clone(),
+        win: main_window.as_weak(),
+    };
+    if let Some(arg) = std::env::args().nth(1) {
+        let path = std::path::PathBuf::from(&arg);
+        if path.is_file() {
+            match load_project(&path) {
+                Ok(p) => startup_state.install(&path, p),
+                Err(e) => println!("rust-side: \u{2717} Could not open {}: {}", path.display(), e),
+            }
+        } else {
+            // A mistyped path must not silently start an empty session the user
+            // then saves over something else.
+            println!("rust-side: \u{2717} Ignored argument, no such file: {}", arg);
+        }
+    }
+
     // === OPEN PROJECT ===
     // If the toolbar name field holds an existing <name>.rucd next to the
     // executable, load it directly. Otherwise fall back to the file picker.
@@ -315,6 +679,7 @@ fn main() {
         next_obj_num: next_obj_num.clone(),
         next_msg_num: next_msg_num.clone(),
         assoc_source_id: assoc_source_id.clone(),
+        selected_assoc_id: selected_assoc_id.clone(),
         win: main_window.as_weak(),
     };
     let win_open = main_window.clone_strong();
@@ -398,6 +763,7 @@ fn main() {
     let proj_undo = project.clone();
     let sel_undo = selected_obj_id.clone();
     let sel_msg_undo = selected_msg_id.clone();
+    let sel_assoc_undo = selected_assoc_id.clone();
     let win_undo = main_window.clone_strong();
     main_window.on_undo_action(move || {
 	let mut hist = hist_undo.borrow_mut();
@@ -457,6 +823,9 @@ fn main() {
             drop(proj);
             *sel_undo.borrow_mut() = None;
             *sel_msg_undo.borrow_mut() = None;
+            // Undo can delete the association that was highlighted, which would
+            // otherwise leave the Properties pane describing a line that is gone.
+            *sel_assoc_undo.borrow_mut() = None;
             render_all(&win_undo, &proj_undo.borrow(), Selection::None);
 	}
     });
@@ -466,6 +835,7 @@ fn main() {
     let proj_redo = project.clone();
     let sel_redo = selected_obj_id.clone();
     let sel_msg_redo = selected_msg_id.clone();
+    let sel_assoc_redo = selected_assoc_id.clone();
     let win_redo = main_window.clone_strong();
     main_window.on_redo_action(move || {
 	let mut hist = hist_redo.borrow_mut();
@@ -523,6 +893,7 @@ fn main() {
             drop(proj);
             *sel_redo.borrow_mut() = None;
             *sel_msg_redo.borrow_mut() = None;
+            *sel_assoc_redo.borrow_mut() = None;
             render_all(&win_redo, &proj_redo.borrow(), Selection::None);
 	}
     });    
@@ -790,6 +1161,7 @@ fn main() {
     let assoc_src2 = assoc_source_id.clone();
     let sel6b = selected_obj_id.clone();
     let sel_msg6b = selected_msg_id.clone();
+    let sel_assoc6b = selected_assoc_id.clone();
     let hist6b = history.clone();
     main_window.on_object_clicked(move |obj_id: slint::SharedString| {
         let id = obj_id.to_string();
@@ -805,6 +1177,7 @@ fn main() {
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
                     *sel_msg6b.borrow_mut() = None;
+                    *sel_assoc6b.borrow_mut() = None;
                     render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
@@ -822,6 +1195,7 @@ fn main() {
                     win6b.set_creating_association(false);
                     *sel6b.borrow_mut() = None;
                     *sel_msg6b.borrow_mut() = None;
+                    *sel_assoc6b.borrow_mut() = None;
                     render_all(&win6b, &proj6b.borrow(), Selection::None);
                     return;
                 }
@@ -832,6 +1206,7 @@ fn main() {
                     target_id: target.clone(),
                 };
                 proj_mut.associations.push(new_assoc.clone());
+                let new_assoc_id = new_assoc.id.clone();
                 drop(proj_mut);
                 hist6b.borrow_mut().push(rs_dma_lib::history::Action::CreateAssociation(new_assoc));
                 
@@ -840,15 +1215,19 @@ fn main() {
                 *assoc_src2.borrow_mut() = None;
                 *sel6b.borrow_mut() = None;
                 *sel_msg6b.borrow_mut() = None;
-                
-                render_all(&win6b, &proj6b.borrow(), Selection::None);
+
+                // Keep the line the user just drew highlighted, so the next
+                // Message press provably targets it instead of some other one.
+                *sel_assoc6b.borrow_mut() = Some(new_assoc_id.clone());
+                render_all(&win6b, &proj6b.borrow(), Selection::Association(&new_assoc_id));
             } else {
                 // First object clicked
                 *assoc_src2.borrow_mut() = Some(id.clone());
                 *sel6b.borrow_mut() = Some(id.clone());
-                // Object selection is mutually exclusive with message
-                // selection: drop any pending message editor.
+                // Object selection is mutually exclusive with message and
+                // association selection: drop both.
                 *sel_msg6b.borrow_mut() = None;
+                *sel_assoc6b.borrow_mut() = None;
                 println!("rust-side: → Selected first object: {}", id);
                 
                 // Highlight the selected object
@@ -857,28 +1236,96 @@ fn main() {
         } else {
             // Normal selection mode
             *sel6b.borrow_mut() = Some(id.clone());
-            // Object selection is mutually exclusive with message
-            // selection: drop any pending message editor.
+            // Object selection is mutually exclusive with message and
+            // association selection: drop both.
             *sel_msg6b.borrow_mut() = None;
+            *sel_assoc6b.borrow_mut() = None;
             println!("rust-side: ✓ Selected object: {}", id);
             render_all(&win6b, &proj6b.borrow(), Selection::Object(&id));
         }
     });
+
+    // === PLACING THE NEXT MESSAGE ON ONE ASSOCIATION ===
+    // One routine, two entry points: a click on a line, and a click on a label
+    // that already sits on that line. A label is painted at the midpoint of its
+    // own association, so it covers exactly the most obvious place to click to
+    // target that line. Treating a label click as "not a line click" made
+    // adding a second message to a busy line needlessly hard: the label was
+    // under the cursor, and clicking it cancelled Message mode.
+    let place_message = {
+        let proj = project.clone();
+        let win = main_window.clone_strong();
+        let hist = history.clone();
+        let next = next_msg_num.clone();
+        let types = ingested_types.clone();
+        let sel_assoc = selected_assoc_id.clone();
+        let sel_obj = selected_obj_id.clone();
+        let sel_msg = selected_msg_id.clone();
+        Rc::new(move |assoc_id: &str| {
+            let exists = proj.borrow().associations.iter().any(|a| a.id == assoc_id);
+            if !exists {
+                // Stale model entry: ignore it rather than guess a different line.
+                println!("rust-side: \u{26a0} Association {} not found; ignored", assoc_id);
+                return;
+            }
+
+            let created = create_message_on(&proj, &hist, &next, &types, assoc_id);
+            win.set_creating_message(false);
+            match created {
+                Some(id) => {
+                    // The new message is what the user will edit next, so it takes
+                    // the selection and the line highlight is released.
+                    *sel_msg.borrow_mut() = Some(id.clone());
+                    *sel_obj.borrow_mut() = None;
+                    *sel_assoc.borrow_mut() = None;
+                    render_all(&win, &proj.borrow(), Selection::Message(&id));
+                }
+                None => {
+                    println!("rust-side: \u{26a0} Association {} vanished before the message was added", assoc_id);
+                    *sel_assoc.borrow_mut() = Some(assoc_id.to_string());
+                    render_all(&win, &proj.borrow(), Selection::Association(assoc_id));
+                }
+            }
+        })
+    };
 
     // === MESSAGE SELECTION (Properties pane message editor) ===
     let msg_sel_proj = project.clone();
     let msg_sel_win = main_window.clone_strong();
     let sel_msg_sel = selected_msg_id.clone();
     let sel_obj_sel = selected_obj_id.clone();
+    let sel_assoc_sel = selected_assoc_id.clone();
+    let msg_click_place = place_message.clone();
     main_window.on_message_clicked(move |msg_id: slint::SharedString| {
         let id = msg_id.to_string();
-        // Message selection is mutually exclusive with object selection.
+
+        // While Message mode is armed a label click means "one more here", not
+        // "select this one", so it resolves to the label's own association.
+        if msg_sel_win.get_creating_message() {
+            let owner = message_owner_assoc(&msg_sel_proj.borrow(), &id);
+            match owner {
+                Some(assoc_id) => {
+                    println!("rust-side: \u{2713} Message clicked in Message mode, targeting {}", assoc_id);
+                    msg_click_place(&assoc_id);
+                    return;
+                }
+                None => {
+                    println!("rust-side: \u{26a0} Message {} no longer exists; cleared", id);
+                    *sel_msg_sel.borrow_mut() = None;
+                    msg_sel_win.set_creating_message(false);
+                    render_all(&msg_sel_win, &msg_sel_proj.borrow(), Selection::None);
+                    return;
+                }
+            }
+        }
+
+        // Message selection is mutually exclusive with the other two.
         *sel_obj_sel.borrow_mut() = None;
+        *sel_assoc_sel.borrow_mut() = None;
         *sel_msg_sel.borrow_mut() = Some(id.clone());
         // Clicking a message also exits any in-progress creation modes so
         // the next canvas click is a plain selection.
         msg_sel_win.set_creating_association(false);
-        msg_sel_win.set_creating_message(false);
         let proj = msg_sel_proj.borrow();
         if proj.messages.iter().any(|m| m.id == id) {
             println!("rust-side: ✓ Selected message: {}", id);
@@ -1018,144 +1465,65 @@ fn main() {
         render_all(&obj_edit_win, &obj_edit_proj.borrow(), Selection::Object(&id));
     });
 
-    // === MESSAGE CREATION (Phase 4b) ===
+    // === MESSAGE MODE ===
+    // Pressing Message no longer creates anything by itself. It arms the mode,
+    // every line lights up as a candidate, and the next line click picks the
+    // target. That is the fix for a message landing on the wrong association:
+    // there is no `associations[0]` default left to land on.
     let msg_proj = project.clone();
     let msg_window = main_window.clone_strong();
-    let msg_ingested = ingested_types.clone();
-    let msg_hist = history.clone();
-    let msg_next = next_msg_num.clone();
-    
+    let msg_sel_assoc = selected_assoc_id.clone();
+    let msg_place = place_message.clone();
+
     main_window.on_add_message(move || {
-        msg_window.set_creating_message(true);
-        
-        // Clone data we need before mutable borrow
-        let (assoc_id, target_id, source_id) = {
+        // A line is needed unless there is exactly one association, in which
+        // case there is nothing to disambiguate. Selecting a line first and then
+        // pressing Message is the shortest honest path and is handled here too.
+        let target = {
             let proj_borrow = msg_proj.borrow();
-            if proj_borrow.associations.is_empty() {
-                println!("rust-side: ⚠ No associations");
-                drop(proj_borrow);
-                msg_window.set_creating_message(false);
-                return;
-            }
-            let assoc = &proj_borrow.associations[0];
-            (assoc.id.clone(), assoc.target_id.clone(), assoc.source_id.clone())
+            message_target_assoc(
+                &proj_borrow,
+                msg_sel_assoc.borrow().as_deref(),
+                msg_window.get_creating_message(),
+            )
         };
-        
-        // Get service name
-        let service_name = {
-            let proj_borrow = msg_proj.borrow();
-            if let Some(obj) = proj_borrow.objects.iter().find(|o| o.id == target_id) {
-                let types = msg_ingested.borrow();
-                types.iter().find(|t| t.name == obj.type_name)
-                    .and_then(|t| t.services.first().map(|s| s.name.clone()))
-                    .unwrap_or_else(|| "process_request".to_string())
-            } else {
-                "service_call".to_string()
+        match target {
+            Ok(assoc_id) => {
+                msg_place(&assoc_id);
             }
-        };
-        
-        // Create message
-        {
-            let mut proj_mut = msg_proj.borrow_mut();
-            let msg_count = proj_mut.messages.iter()
-                .filter(|m| m.association_id == assoc_id).count();
-            let seq_num = format!("{}.1", msg_count + 1);
-            let msg_id = {
-                let n = *msg_next.borrow_mut();
-                *msg_next.borrow_mut() = n + 1;
-                format!("msg_{}", n)
-            };
-            
-            let new_msg = Message {
-                id: msg_id,
-                association_id: assoc_id,
-                sequence_number: seq_num.clone(),
-                service_name: service_name.clone(),
-                source_object_id: source_id,
-                target_object_id: target_id,
-            };
-            proj_mut.messages.push(new_msg.clone());
-            drop(proj_mut);
-            msg_hist.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(new_msg));
-            
-            println!("rust-side: ✓ Message created: {} → {}", seq_num, service_name);
+            Err(reason) => {
+                msg_window.set_creating_message(true);
+                println!("rust-side: \u{2192} Message mode: {}", reason);
+                render_all(&msg_window, &msg_proj.borrow(), Selection::None);
+            }
         }
-        
-        msg_window.set_creating_message(false);
-        render_all(&msg_window, &msg_proj.borrow(), Selection::None);
     });
 
-    // Association line clicked (when in message mode)  
-    let msg_proj2 = project.clone();
+    // === ASSOCIATION LINE CLICKED ===
+    // Two jobs. Clicking a line always makes it the selected association, which
+    // is what makes "which line will this go on" visible. While Message mode is
+    // armed the same click also completes that flow.
     let msg_window2 = main_window.clone_strong();
-    let msg_ingested2 = ingested_types.clone();
-    let msg_hist2 = history.clone();
-    let msg_next2 = next_msg_num.clone();
-    
+    let msg_proj2 = project.clone();
+    let msg_sel_assoc2 = selected_assoc_id.clone();
+    let msg_sel_obj2 = selected_obj_id.clone();
+    let msg_sel_msg2 = selected_msg_id.clone();
+    let msg_place2 = place_message.clone();
+
     main_window.on_association_line_clicked(move |clicked_id: slint::SharedString| {
-        let is_msg_mode = msg_window2.get_creating_message();
-        
-        if !is_msg_mode { return; }
-        
-        // Use the association the user actually clicked.
         let want_id = clicked_id.to_string();
-        let (assoc_id, target_id, source_id) = {
-            let proj_borrow = msg_proj2.borrow();
-            if proj_borrow.associations.is_empty() {
-                println!("rust-side: ⚠ No associations");
-                return;
-            }
-            let assoc = proj_borrow.associations.iter()
-                .find(|a| a.id == want_id)
-                .or_else(|| proj_borrow.associations.first())
-                .expect("checked empty above");
-            (assoc.id.clone(), assoc.target_id.clone(), assoc.source_id.clone())
-        };
-        
-        println!("rust-side: → Association clicked for message: {}", assoc_id);
-        
-        // Get service name
-        let service_name = {
-            let proj_borrow = msg_proj2.borrow();
-            if let Some(obj) = proj_borrow.objects.iter().find(|o| o.id == target_id) {
-                let types = msg_ingested2.borrow();
-                types.iter().find(|t| t.name == obj.type_name)
-                    .and_then(|t| t.services.first().map(|s| s.name.clone()))
-                    .unwrap_or_else(|| "process_request".to_string())
-            } else {
-                "service_call".to_string()
-            }
-        };
-        
-        // Create message
-        {
-            let mut proj_mut = msg_proj2.borrow_mut();
-            let msg_count = proj_mut.messages.iter()
-                .filter(|m| m.association_id == assoc_id).count();
-            let seq_num = format!("{}.1", msg_count + 1);
-            let msg_id = {
-                let n = *msg_next2.borrow_mut();
-                *msg_next2.borrow_mut() = n + 1;
-                format!("msg_{}", n)
-            };
-            
-            let new_msg = Message {
-                id: msg_id,
-                association_id: assoc_id,
-                sequence_number: seq_num.clone(),
-                service_name: service_name.clone(),
-                source_object_id: source_id,
-                target_object_id: target_id,
-            };
-            proj_mut.messages.push(new_msg.clone());
-            drop(proj_mut);
-            msg_hist2.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(new_msg));
-            
-            println!("rust-side: ✓ Message created: {} → {}", seq_num, service_name);
+
+        if !msg_window2.get_creating_message() {
+            *msg_sel_assoc2.borrow_mut() = Some(want_id.clone());
+            *msg_sel_obj2.borrow_mut() = None;
+            *msg_sel_msg2.borrow_mut() = None;
+            println!("rust-side: \u{2713} Selected association: {}", want_id);
+            render_all(&msg_window2, &msg_proj2.borrow(), Selection::Association(&want_id));
+            return;
         }
-        
-        msg_window2.set_creating_message(false);
-        render_all(&msg_window2, &msg_proj2.borrow(), Selection::None);
+
+        // Armed: the clicked line is the target, validated inside the routine.
+        msg_place2(&want_id);
     });
 
     // === SHOW SAMPLE OBJECTS ===
@@ -1163,6 +1531,7 @@ fn main() {
     let proj7 = project.clone();
     let sel7b = selected_obj_id.clone();
     let sel_msg7b = selected_msg_id.clone();
+    let sel_assoc7b = selected_assoc_id.clone();
     let hist7 = history.clone();
     let next_msg7 = next_msg_num.clone();
     main_window.on_show_sample(move || {
@@ -1244,6 +1613,7 @@ fn main() {
         drop(pb);
         *sel7b.borrow_mut() = None;
         *sel_msg7b.borrow_mut() = None;
+        *sel_assoc7b.borrow_mut() = None;
         render_all(&win7, &proj7.borrow(), Selection::None);
         println!("rust-side: ✓ Sample objects loaded (triangle A-B-C with 9 messages)");
         }
@@ -1276,6 +1646,213 @@ fn main() {
     main_window.run().expect("Event loop error");
 }
 
+/// Build a message on `assoc_id`, record it, and return the new message's id.
+/// Shared by both Message-mode entry points (the toolbar shortcut and the line
+/// click) so neither can drift from the other.
+fn create_message_on(
+    proj: &Rc<RefCell<RucdProject>>,
+    hist: &Rc<RefCell<rs_dma_lib::history::History>>,
+    next_msg: &Rc<RefCell<u32>>,
+    ingested: &Rc<RefCell<Vec<RustType>>>,
+    assoc_id: &str,
+) -> Option<String> {
+    let (target_id, source_id) = {
+        let p = proj.borrow();
+        let assoc = p.associations.iter().find(|a| a.id == assoc_id)?;
+        (assoc.target_id.clone(), assoc.source_id.clone())
+    };
+
+    // Seed the service from the target's ingested type when there is one, so a
+    // fresh message reads as a real call instead of a placeholder.
+    let service_name = {
+        let p = proj.borrow();
+        match p.objects.iter().find(|o| o.id == target_id) {
+            Some(obj) => {
+                let types = ingested.borrow();
+                types
+                    .iter()
+                    .find(|t| t.name == obj.type_name)
+                    .and_then(|t| t.services.first().map(|s| s.name.clone()))
+                    .unwrap_or_else(|| "process_request".to_string())
+            }
+            None => "service_call".to_string(),
+        }
+    };
+
+    let msg_id = {
+        let mut proj_mut = proj.borrow_mut();
+        let msg_count = proj_mut
+            .messages
+            .iter()
+            .filter(|m| m.association_id == assoc_id)
+            .count();
+        let seq_num = format!("{}.1", msg_count + 1);
+        let n = *next_msg.borrow();
+        *next_msg.borrow_mut() = n + 1;
+        let id = format!("msg_{}", n);
+        let new_msg = Message {
+            id: id.clone(),
+            association_id: assoc_id.to_string(),
+            sequence_number: seq_num.clone(),
+            service_name: service_name.clone(),
+            source_object_id: source_id,
+            target_object_id: target_id,
+        };
+        proj_mut.messages.push(new_msg.clone());
+        println!("rust-side: \u{2713} Message created: {} \u{2192} {}", seq_num, service_name);
+        Some((id, new_msg))
+    }?;
+    hist.borrow_mut().push(rs_dma_lib::history::Action::CreateMessage(msg_id.1));
+    Some(msg_id.0)
+}
+
+/// One association's rendered geometry: identity, its label frame, and the raw
+/// (unfolded) angle needed to work out which way the arrow points.
+#[derive(Clone)]
+struct AssocGeom {
+    id: String,
+    frame: LabelFrame,
+    raw_angle: f64,
+    target_id: String,
+}
+
+/// Everything `render_all` needs to paint: one frame per association, one solved
+/// plan per message, and the per-message display data. Built as one pure
+/// function so the layout the canvas renders is the layout the tests can assert
+/// on, without a window or a Slint model in sight.
+struct LabelLayout {
+    object_rects: Vec<(f64, f64, f64, f64)>,
+    assocs: Vec<AssocGeom>,
+    frames: Vec<LabelFrame>,
+    plans: Vec<LabelPlan>,
+    /// (association index, sequence text, service text, arrow points left).
+    msg_meta: Vec<(usize, SharedString, SharedString, bool)>,
+}
+
+impl LabelLayout {
+    /// Solved boxes for the labels belonging to association `gi`, in a
+    /// deterministic order so the chip scan cannot depend on map iteration.
+    fn label_boxes(&self, gi: usize) -> Vec<LabelBox> {
+        let mut boxes: Vec<LabelBox> = self
+            .plans
+            .iter()
+            .filter(|p| p.frame == gi)
+            .map(|p| p.box_(&self.frames[gi]))
+            .collect();
+        boxes.sort_by(|a, b| {
+            a.cy.partial_cmp(&b.cy)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cx.partial_cmp(&b.cx).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        boxes
+    }
+
+    /// Mean normal-offset of this line's labels: which side of the line the
+    /// stack ended up leaning to, and by how much.
+    fn lean(&self, gi: usize) -> f64 {
+        let here: Vec<f64> = self
+            .plans
+            .iter()
+            .filter(|p| p.frame == gi)
+            .map(|p| p.normal)
+            .collect();
+        if here.is_empty() {
+            return 0.0;
+        }
+        here.iter().sum::<f64>() / here.len() as f64
+    }
+}
+
+/// Build the label layout for a project: frames from the association endpoints,
+/// the plain per-line stack as a starting point, then the collision solve.
+fn plan_message_labels(proj: &RucdProject) -> LabelLayout {
+    let object_rects: Vec<(f64, f64, f64, f64)> = proj
+        .objects
+        .iter()
+        .map(|o| (o.x, o.y, o.width, o.height))
+        .collect();
+
+    let mut assocs: Vec<AssocGeom> = Vec::new();
+    for assoc in &proj.associations {
+        let Some((src, tgt)) = find_association_endpoints(proj, assoc) else { continue };
+        let dx = tgt.0 - src.0;
+        let dy = tgt.1 - src.1;
+        let length = ((dx * dx) + (dy * dy)).sqrt();
+        if length == 0.0 {
+            // Zero-length line: no direction, so no way to orient a label.
+            continue;
+        }
+        assocs.push(AssocGeom {
+            id: assoc.id.clone(),
+            frame: LabelFrame::new(
+                (src.0 + tgt.0) / 2.0,
+                (src.1 + tgt.1) / 2.0,
+                dy.atan2(dx),
+                length,
+            ),
+            raw_angle: dy.atan2(dx),
+            target_id: assoc.target_id.clone(),
+        });
+    }
+    let frames: Vec<LabelFrame> = assocs.iter().map(|g| g.frame).collect();
+
+    // Labels in sequence order, which is also the order the solver resolves
+    // them in: an earlier message keeps its place and a later one makes room,
+    // so adding a message never reshuffles the ones above it.
+    let mut plans: Vec<LabelPlan> = Vec::new();
+    let mut msg_meta: Vec<(usize, SharedString, SharedString, bool)> = Vec::new();
+    for (mi, msg) in proj.messages.iter().enumerate() {
+        let Some(gi) = assocs.iter().position(|g| g.id == msg.association_id) else { continue };
+        let g = &assocs[gi];
+        // A message runs against its association when its source is the
+        // association's target.
+        let is_reversed = msg.source_object_id == g.target_id;
+        // The label is rotated by the folded line angle (text always upright);
+        // the arrow glyph still has to show the true direction. `raw_angle -
+        // angle` is a multiple of PI, so its cosine is +/-1 with no wrapping
+        // ambiguity: positive means the frame's +x runs source -> target.
+        let frame_follows_raw = (g.raw_angle - g.frame.angle).cos() > 0.0;
+        let arrow_points_left = if is_reversed { frame_follows_raw } else { !frame_follows_raw };
+
+        // Stack index within this association, counting only the messages
+        // before it in sequence order.
+        let below = proj.messages.iter().take(mi)
+            .filter(|m| m.association_id == msg.association_id).count() as f64;
+        let count = proj.messages.iter()
+            .filter(|m| m.association_id == msg.association_id).count() as f64;
+        let anchor = (below - (count - 1.0) / 2.0) * LABEL_PITCH;
+
+        let seq_w = chip_w(&msg.sequence_number, 12.0);
+        let svc_w = chip_w(&msg.service_name, 12.0);
+        plans.push(LabelPlan {
+            id: msg.id.clone(),
+            frame: gi,
+            w: seq_w + svc_w + DIR_CHIP_W,
+            seq_w,
+            svc_w,
+            angle_rad: g.frame.angle,
+            along: 0.0,
+            normal: anchor,
+            anchor_normal: anchor,
+        });
+        msg_meta.push((
+            gi,
+            msg.sequence_number.clone().into(),
+            msg.service_name.clone().into(),
+            arrow_points_left,
+        ));
+    }
+    solve_labels(&frames, &mut plans, &object_rects);
+
+    LabelLayout {
+        object_rects,
+        assocs,
+        frames,
+        plans,
+        msg_meta,
+    }
+}
+
 /// Builds the three canvas models and pushes them to the window in one go,
 /// then populates the Properties pane for the current selection.
 /// The fixed-slot version capped at 10 objects / 5 associations / 9 messages
@@ -1286,6 +1863,10 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
         _ => None,
     };
     // --- Objects (with type compartments) ---
+    let selected_assoc = match selection {
+        Selection::Association(id) => Some(id),
+        _ => None,
+    };
     let objects: Vec<CanvasObject> = proj.objects.iter().map(|obj| {
         let attrs_text = obj.fields.iter()
             .map(|f| if f.ty.is_empty() { f.name.clone() } else { format!("{}: {}", f.name, f.ty) })
@@ -1316,129 +1897,92 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
     }).collect();
     window.set_canvas_objects(ModelRc::new(VecModel::from_slice(&objects)));
 
-    // --- Associations (drawn BEFORE objects so they appear behind) ---
-    // Original "Sample Objects" spirit (see David's reference screenshot):
-    // each association's messages form one stack perpendicular to the line,
-    // centered on the association midpoint, 18px pitch (label height), earliest
-    // first. A cyan angle chip sits one pitch beyond the stack, on the same
-    // side as the earliest message.
-    let msg_spacing = 18.0_f64;
-    let assocs: Vec<CanvasAssoc> = proj.associations.iter()
-        .filter_map(|assoc| {
-            let (src, tgt) = find_association_endpoints(proj, assoc)?;
-            let dx = tgt.0 - src.0;
-            let dy = tgt.1 - src.1;
-            let length = ((dx * dx) + (dy * dy)).sqrt();
-            let angle = dy.atan2(dx);
-            let mid_x = (src.0 + tgt.0) / 2.0;
-            let mid_y = (src.1 + tgt.1) / 2.0;
+    // --- Association frames and label layout ---
+    // A label's home is its association. The plain stack (centred on the line's
+    // midpoint, one row per message along the line normal, earliest first) is
+    // only the starting point: `plan_message_labels` pushes labels apart and off
+    // the objects while keeping each one near its own line. Slint paints exactly
+    // the numbers computed there, so a label cannot drift out from under the box
+    // the solver spaced out.
+    let layout = plan_message_labels(proj);
 
-            // Yellow chip placement (original formula): one pitch beyond the
-            // message stack, on the side of the first (earliest) message.
-            let n = proj.messages.iter().filter(|m| m.association_id == assoc.id).count() as f64;
-            let (chip_x, chip_y) = if length > 0.0 {
-                let perp_x = -dy / length;
-                let perp_y = dx / length;
-                let half_extent = ((n - 1.0) / 2.0) * msg_spacing;
-                let chip_offset_mag = half_extent + msg_spacing;
-                (mid_x - perp_x * chip_offset_mag, mid_y - perp_y * chip_offset_mag)
-            } else {
-                (mid_x, mid_y)
-            };
+    let assocs: Vec<CanvasAssoc> = layout.assocs.iter().enumerate().map(|(gi, g)| {
+        // Solved boxes for this line's labels, so the angle chip can be put
+        // clear of them instead of on the fixed pitch the old code assumed.
+        let boxes = layout.label_boxes(gi);
+        let lean = layout.lean(gi);
+        // Put the chip on whichever side of the line the stack is not leaning
+        // on; a centred stack has no side, so it gets the conventional one.
+        let side = if lean.abs() < 1.0 { -1.0 } else { -lean.signum() };
+        let chip_offset =
+            solve_angle_chip(&g.frame, &boxes, &layout.object_rects, side);
+        let text = angle_chip_text(g.frame.angle_deg);
+        let chip_w_px = chip_w(&text, 12.0);
+        let is_sel = matches!(selection, Selection::Association(id) if id == g.id);
+        // In Message mode every other line advertises itself as clickable, so
+        // the armed state is visible instead of something to remember.
+        let candidate = !is_sel && window.get_creating_message();
 
-            Some(CanvasAssoc {
-                id: assoc.id.clone().into(),
-                x: mid_x as f32,
-                y: mid_y as f32,
-                len: length as f32,
-                angle: angle.to_degrees() as f32,
-                sel_state: 0,
-                angle_chip_x: chip_x as f32,
-                angle_chip_y: chip_y as f32,
-            })
-        }).collect();
+        CanvasAssoc {
+            id: g.id.clone().into(),
+            x: g.frame.mid_x as f32,
+            y: g.frame.mid_y as f32,
+            len: g.frame.length as f32,
+            angle: g.frame.angle_deg as f32,
+            sel_state: if is_sel { 1 } else if candidate { 2 } else { 0 },
+            chip_text: text.into(),
+            chip_w: chip_w_px as f32,
+            chip_offset: chip_offset as f32,
+        }
+    }).collect();
     window.set_canvas_assocs(ModelRc::new(VecModel::from_slice(&assocs)));
 
-    // --- Messages: perpendicular stack on each association line ---
-    // Each message sits at mid + perp * (index - (count-1)/2) * spacing,
-    // where perp is the unit normal of the association. The earliest message
-    // of an association is first along the stack. Each label rotates along
-    // its true message direction (flipped when the message runs against its
-    // association), exactly as the original Sample Objects render.
-    let msgs: Vec<CanvasMsg> = proj.messages.iter()
-        .filter_map(|msg| {
-            let assoc = proj.associations.iter().find(|a| a.id == msg.association_id)?;
-            let (src, tgt) = find_association_endpoints(proj, assoc)?;
-            let dx = tgt.0 - src.0;
-            let dy = tgt.1 - src.1;
-            let length = ((dx * dx) + (dy * dy)).sqrt();
-            if length == 0.0 {
-                return None;
+    let msgs: Vec<CanvasMsg> = layout
+        .plans
+        .iter()
+        .zip(layout.msg_meta.iter())
+        .map(|(p, (gi, seq, svc, arrow_left))| {
+            let f = layout.frames[*gi];
+            let (x, y) = f.point(p.along, p.normal);
+            CanvasMsg {
+                id: p.id.clone().into(),
+                seq: seq.clone(),
+                svc: svc.clone(),
+                x: x as f32,
+                y: y as f32,
+                angle: f.angle_deg as f32,
+                reversed: *arrow_left,
+                selected: matches!(selection, Selection::Message(id) if id == p.id),
+                seq_w: p.seq_w as f32,
+                svc_w: p.svc_w as f32,
+                dir_w: DIR_CHIP_W as f32,
             }
-
-            let is_reversed = msg.source_object_id == assoc.target_id;
-            // True (un-normalized) message direction, used only to decide the
-            // arrow glyph; the label itself is rotated by the upright-normalized
-            // angle below.
-            let true_dir_angle = if is_reversed {
-                dy.atan2(dx) + std::f64::consts::PI
-            } else {
-                dy.atan2(dx)
-            };
-            // Label rotation must keep the chip-stack text upright: fold the
-            // direction angle into (-90°, 90°]. A raw base_angle + 180° for
-            // reversed messages (or any base_angle beyond ±90°) would render
-            // the text upside-down. Two-step fold avoids the infinite loop a
-            // naive while-loop hits exactly at ±180°.
-            let mut dir_angle = true_dir_angle.rem_euclid(2.0 * std::f64::consts::PI);
-            if dir_angle > std::f64::consts::PI {
-                dir_angle -= 2.0 * std::f64::consts::PI;
-            }
-            if dir_angle > std::f64::consts::FRAC_PI_2 {
-                dir_angle -= std::f64::consts::PI;
-            } else if dir_angle <= -std::f64::consts::FRAC_PI_2 {
-                dir_angle += std::f64::consts::PI;
-            }
-            // The glyph points along the label's +x axis when that axis aligns
-            // with the true message direction. `true_dir_angle - dir_angle` is
-            // always an exact multiple of π (the fold only adds/subtracts π),
-            // so its cosine is ±1 with no angle-wrapping ambiguity: +1 means
-            // the +x glyph points along the message (right arrow), -1 means it
-            // points against it (left arrow).
-            let arrow_points_left = (true_dir_angle - dir_angle).cos() < 0.0;
-
-            // Index within this association's messages, in project order.
-            let msgs_on_assoc: Vec<&Message> = proj.messages.iter()
-                .filter(|m| m.association_id == msg.association_id)
-                .collect();
-            let msg_count = msgs_on_assoc.len() as f64;
-            let msg_index = msgs_on_assoc.iter().position(|m| m.id == msg.id).unwrap_or(0) as f64;
-
-            let mid_x = (src.0 + tgt.0) / 2.0;
-            let mid_y = (src.1 + tgt.1) / 2.0;
-            let center_offset = (msg_index - (msg_count - 1.0) / 2.0) * msg_spacing;
-            let perp_x = -dy / length;
-            let perp_y = dx / length;
-            let msg_x = mid_x + perp_x * center_offset;
-            let msg_y = mid_y + perp_y * center_offset;
-
-            Some(CanvasMsg {
-                id: msg.id.clone().into(),
-                seq: msg.sequence_number.clone().into(),
-                svc: msg.service_name.clone().into(),
-                x: msg_x as f32,
-                y: msg_y as f32,
-                angle: dir_angle.to_degrees() as f32,
-                // Arrow direction: the normalized label rotation keeps text
-                // upright, so the glyph must encode the *true* message
-                // direction separately. After normalization the chip's +x axis
-                // points along `dir_angle`; the message runs along the original
-                // (un-normalized) direction, so flip the glyph whenever the
-                // normalization subtracted 180° (i.e. the two differ by π).
-                reversed: arrow_points_left,
-            })
-        }).collect();
+        })
+        .collect();
     window.set_canvas_msgs(ModelRc::new(VecModel::from_slice(&msgs)));
+
+    // Properties pane summary for an association selection: the endpoint names
+    // and how many messages hang off the line, which is what tells the user the
+    // highlighted line is the one a message would land on.
+    window.set_selected_assoc_id(selected_assoc.unwrap_or("").into());
+    match selected_assoc.and_then(|id| proj.associations.iter().find(|a| a.id == id)) {
+        Some(a) => {
+            let name = |oid: &str| {
+                proj.objects.iter()
+                    .find(|o| o.id == oid)
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| oid.to_string())
+            };
+            window.set_selected_assoc_label(format!("{} -> {}", name(&a.source_id), name(&a.target_id)).into());
+            window.set_selected_assoc_msg_count(
+                proj.messages.iter().filter(|m| m.association_id == a.id).count() as i32,
+            );
+        }
+        None => {
+            window.set_selected_assoc_label("".into());
+            window.set_selected_assoc_msg_count(0);
+        }
+    }
 
     println!("rust-side: ✓ Rendered {} objects, {} associations, {} messages (no slot caps)",
         objects.len(), assocs.len(), msgs.len());
@@ -1520,7 +2064,78 @@ fn render_all(window: &MainWindow, proj: &RucdProject, selection: Selection<'_>)
                 window.set_msg_edit_new_sequence(0);
             }
         }
+        Selection::Association(_) => {
+            // An association has no editor of its own; it only highlights its
+            // line and fills the summary at the top of the pane, so both
+            // editors stay closed.
+            window.set_selected_obj_id("".into());
+            window.set_selected_obj_name("".into());
+            window.set_selected_obj_type("".into());
+            window.set_obj_edit_attrs("".into());
+            window.set_obj_edit_services("".into());
+            window.set_selected_msg_id("".into());
+            window.set_msg_edit_service_name("".into());
+            window.set_msg_edit_reversed(false);
+            window.set_msg_edit_sequence(0);
+            window.set_msg_edit_new_sequence(0);
+            window.set_has_selection(false);
+        }
     }
+}
+
+/// Association to place a message on, resolving the current selection.
+///
+/// A message must have an association chosen by the user. That is the whole
+/// point: the old code took `associations[0]`, which is how a message meant for
+/// `o40 -> B` landed on `A -> B`. When Message mode is armed and no line is
+/// selected yet, a diagram with exactly one association has no ambiguity to
+/// resolve, so that line is used; with two or more the user has to say which.
+fn message_target_assoc(
+    proj: &RucdProject,
+    selected_assoc: Option<&str>,
+    creating_message: bool,
+) -> Result<String, &'static str> {
+    // A line only counts as a target if it actually renders. Deleting an object
+    // leaves its associations behind in the model with no endpoints, and such a
+    // ghost line is invisible and unclickable: selecting it as a message target
+    // would fail silently. Checking endpoints here rather than mere membership
+    // closes that gap.
+    let targetable = |id: &str| {
+        proj.associations
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| find_association_endpoints(proj, a).is_some())
+    };
+    if let Some(id) = selected_assoc {
+        if targetable(id) {
+            return Ok(id.to_string());
+        }
+    }
+    if creating_message {
+        // Same rule for the unambiguous single-line case: a line with no
+        // endpoints is not a place a label can go.
+        if proj.associations.len() == 1 && targetable(&proj.associations[0].id) {
+            return Ok(proj.associations[0].id.clone());
+        }
+        if proj.associations.is_empty() {
+            return Err("no associations: create one with Association first");
+        }
+        return Err("select the association line to place the message on");
+    }
+    Err("select an association line first")
+}
+
+/// The association a message label belongs to, if the message still exists.
+///
+/// Used when a label is clicked while Message mode is armed: the label's own
+/// association is the line the user was aiming at, so it becomes the target.
+/// Returns `None` for a stale model entry, which the caller must not turn into a
+/// guess about some other line.
+fn message_owner_assoc(proj: &RucdProject, msg_id: &str) -> Option<String> {
+    proj.messages
+        .iter()
+        .find(|m| m.id == msg_id)
+        .map(|m| m.association_id.clone())
 }
 
 fn find_association_endpoints(proj: &RucdProject, assoc: &Association) -> Option<((f64, f64), (f64, f64))> {
@@ -1580,4 +2195,457 @@ fn layout_objects_internal(
     }
 
     println!("rust-side: ✓ Layout: {} objects, equal-gravity n-body simulation", count);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Associations need real endpoint objects to be placeable, so the helper
+    /// builds a project the resolver treats as live rather than an id list that
+    /// would all be ghost lines.
+    fn proj_with_assocs(ids: &[&str]) -> RucdProject {
+        let mut p = RucdProject::new("test");
+        p.objects = vec![obj("A", 100.0, 100.0), obj("B", 400.0, 300.0)];
+        p.associations = ids
+            .iter()
+            .map(|id| Association {
+                id: id.to_string(),
+                source_id: "A".to_string(),
+                target_id: "B".to_string(),
+            })
+            .collect();
+        p
+    }
+
+    // --- Bug 1: which association a message goes on -------------------------
+
+    #[test]
+    fn selected_association_wins_over_everything() {
+        let p = proj_with_assocs(&["a1", "a2", "a3"]);
+        // The selection is honoured both armed and unarmed, and is not the first
+        // association, which is exactly the case the old code got wrong.
+        assert_eq!(message_target_assoc(&p, Some("a2"), false), Ok("a2".to_string()));
+        assert_eq!(message_target_assoc(&p, Some("a3"), true), Ok("a3".to_string()));
+    }
+
+    #[test]
+    fn no_selection_never_falls_back_to_the_first_association() {
+        let p = proj_with_assocs(&["a1", "a2"]);
+        assert!(message_target_assoc(&p, None, false).is_err());
+        assert!(message_target_assoc(&p, None, true).is_err());
+    }
+
+    #[test]
+    fn single_association_is_unambiguous_when_armed() {
+        let p = proj_with_assocs(&["only"]);
+        assert_eq!(message_target_assoc(&p, None, true), Ok("only".to_string()));
+        // Unarmed still asks for an explicit selection, so the highlight and the
+        // target can never disagree.
+        assert!(message_target_assoc(&p, None, false).is_err());
+    }
+
+    #[test]
+    fn empty_and_stale_targets_error_instead_of_guessing() {
+        let empty = proj_with_assocs(&[]);
+        assert!(message_target_assoc(&empty, None, true).is_err());
+        assert!(message_target_assoc(&empty, Some("gone"), true).is_err());
+        let p = proj_with_assocs(&["a1", "a2"]);
+        // A selection pointing at a deleted line must not silently take a2.
+        assert!(message_target_assoc(&p, Some("deleted"), true).is_err());
+    }
+
+    #[test]
+    fn ghost_association_without_endpoints_is_not_a_target() {
+        // Deleting an object leaves its associations behind with a dangling
+        // endpoint. Such a line is not drawn, so it must not be chosen as the
+        // message target either - that would drop a label into nowhere.
+        let mut p = proj_with_assocs(&["only"]);
+        p.objects.retain(|o| o.id != "B");
+        assert!(message_target_assoc(&p, Some("only"), true).is_err());
+        assert!(message_target_assoc(&p, None, true).is_err());
+    }
+
+    // --- Bug 2: label placement --------------------------------------------
+
+    fn h_frame(len: f64) -> LabelFrame {
+        LabelFrame::new(400.0, 300.0, 0.0, len)
+    }
+
+    fn plan(id: &str, frame: usize, w: f64, normal: f64) -> LabelPlan {
+        LabelPlan {
+            id: id.to_string(),
+            frame,
+            w,
+            seq_w: w / 3.0,
+            svc_w: w / 3.0,
+            angle_rad: 0.0,
+            along: 0.0,
+            normal,
+            anchor_normal: normal,
+        }
+    }
+
+    #[test]
+    fn folded_angle_never_flips_text() {
+        use std::f64::consts::PI;
+        for deg in [-270.0_f64, -180.0, -135.0, -90.0, 0.0, 90.0, 91.0, 135.0, 180.0, 270.0, 359.0] {
+            let folded = fold_angle_rad(deg.to_radians());
+            assert!(folded > -PI / 2.0 - 1e-9 && folded <= PI / 2.0 + 1e-9, "{deg} -> {folded}");
+            // Folding preserves the line direction, modulo a half turn.
+            let raw = deg.to_radians();
+            let dot = raw.cos() * folded.cos() + raw.sin() * folded.sin();
+            assert!(dot.abs() > 0.9999, "{deg} changed direction: {dot}");
+        }
+    }
+
+    #[test]
+    fn labels_stacked_on_one_line_get_separated() {
+        let frames = [h_frame(400.0)];
+        // Three labels dropped on top of each other: a degenerate stack the old
+        // pitch-based layout produced whenever two lines shared a midpoint.
+        let mut plans = [
+            plan("m1", 0, 120.0, 0.0),
+            plan("m2", 0, 120.0, 0.0),
+            plan("m3", 0, 120.0, 0.0),
+        ];
+        solve_labels(&frames, &mut plans, &[]);
+
+        for i in 0..plans.len() {
+            for j in (i + 1)..plans.len() {
+                let bi = plans[i].box_(&frames[0]);
+                let bj = plans[j].box_(&frames[0]);
+                assert!(
+                    !bi.overlaps(&bj, 0.0),
+                    "{} and {} still overlap: {:?}",
+                    plans[i].id,
+                    plans[j].id,
+                    (bi, bj)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn labels_are_pushed_off_object_rectangles() {
+        let frames = [h_frame(400.0)];
+        let objects = [(330.0, 280.0, 140.0, 60.0)];
+        let mut plans = [plan("m1", 0, 100.0, 0.0)];
+        solve_labels(&frames, &mut plans, &objects);
+
+        let b = plans[0].box_(&frames[0]);
+        for (ox, oy, ow, oh) in objects {
+            assert!(
+                !b.overlaps_rect(ox, oy, ow, oh, 0.0),
+                "label {:?} still sits on object {:?}",
+                b,
+                (ox, oy, ow, oh)
+            );
+        }
+    }
+
+    #[test]
+    fn solver_is_deterministic_and_stays_in_bounds() {
+        let frames = [h_frame(400.0), LabelFrame::new(400.0, 300.0, 1.1, 380.0)];
+        let objects = [(300.0, 250.0, 120.0, 60.0), (480.0, 300.0, 120.0, 60.0)];
+        let build = || {
+            vec![
+                plan("m1", 0, 110.0, 0.0),
+                plan("m2", 1, 90.0, 0.0),
+                plan("m3", 0, 140.0, 20.0),
+                plan("m4", 1, 70.0, -20.0),
+            ]
+        };
+        let mut a = build();
+        let mut b = build();
+        solve_labels(&frames, &mut a, &objects);
+        solve_labels(&frames, &mut b, &objects);
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!((x.along, x.normal), (y.along, y.normal), "{} drifted", x.id);
+            assert!(x.normal.abs() <= MAX_NORMAL + 1e-6);
+            let max_along = (frames[x.frame].half_len * MAX_ALONG_RATIO - x.w / 2.0).max(0.0);
+            assert!(x.along.abs() <= max_along + 1e-6, "{} slid off its line", x.id);
+        }
+    }
+
+    #[test]
+    fn already_spaced_labels_do_not_move() {
+        let frames = [h_frame(400.0)];
+        // A clean stack is the common case: the solver must be a no-op on it, or
+        // adding a message reshuffles labels the user has already read.
+        let mut plans = [
+            plan("m1", 0, 100.0, -LABEL_PITCH),
+            plan("m2", 0, 100.0, 0.0),
+            plan("m3", 0, 100.0, LABEL_PITCH),
+        ];
+        let before: Vec<(f64, f64)> = plans.iter().map(|p| (p.along, p.normal)).collect();
+        solve_labels(&frames, &mut plans, &[]);
+        let after: Vec<(f64, f64)> = plans.iter().map(|p| (p.along, p.normal)).collect();
+        assert_eq!(before, after);
+    }
+
+    fn obj(id: &str, x: f64, y: f64) -> ObjectInstantiation {
+        ObjectInstantiation {
+            id: id.to_string(),
+            name: format!("{id}: T"),
+            type_name: "T".to_string(),
+            instantiation_name: id.to_string(),
+            fields: vec![],
+            services: vec![],
+            enums: vec![],
+            is_trait: false,
+            x,
+            y,
+            width: 150.0,
+            height: 80.0,
+        }
+    }
+
+    fn msg(id: &str, assoc: &str, seq: &str, svc: &str, src: &str, tgt: &str) -> Message {
+        Message {
+            id: id.to_string(),
+            association_id: assoc.to_string(),
+            sequence_number: seq.to_string(),
+            service_name: svc.to_string(),
+            source_object_id: src.to_string(),
+            target_object_id: tgt.to_string(),
+        }
+    }
+
+    /// The reported bug shape: three objects in a triangle, two associations
+    /// that share an endpoint, and several messages whose plain centred stacks
+    /// land on top of each other. Asserted through `plan_message_labels`, i.e.
+    /// the same function the canvas renders from, so the test cannot drift away
+    /// from what is actually drawn.
+    fn triangle_project() -> RucdProject {
+        let mut p = RucdProject::new("triangle");
+        p.objects = vec![
+            obj("A", 300.0, 100.0),
+            obj("B", 100.0, 400.0),
+            obj("C", 520.0, 400.0),
+        ];
+        p.associations = vec![
+            Association { id: "ab".into(), source_id: "A".into(), target_id: "B".into() },
+            Association { id: "bc".into(), source_id: "B".into(), target_id: "C".into() },
+            Association { id: "ca".into(), source_id: "C".into(), target_id: "A".into() },
+        ];
+        p.messages = vec![
+            msg("m1", "ab", "1", "open", "A", "B"),
+            msg("m2", "ab", "2", "query", "A", "B"),
+            msg("m3", "ab", "3", "reply", "B", "A"),
+            msg("m4", "bc", "4", "commit", "B", "C"),
+            msg("m5", "bc", "5", "notify", "B", "C"),
+            msg("m6", "ca", "6", "close", "C", "A"),
+        ];
+        p
+    }
+
+    #[test]
+    fn real_project_layout_has_no_overlapping_labels() {
+        let p = triangle_project();
+        let layout = plan_message_labels(&p);
+        assert_eq!(layout.plans.len(), p.messages.len(), "a message lost its label");
+
+        for i in 0..layout.plans.len() {
+            for j in (i + 1)..layout.plans.len() {
+                let bi = layout.plans[i].box_(&layout.frames[layout.plans[i].frame]);
+                let bj = layout.plans[j].box_(&layout.frames[layout.plans[j].frame]);
+                assert!(
+                    !bi.overlaps(&bj, 0.0),
+                    "{} and {} overlap: {:?} vs {:?}",
+                    layout.plans[i].id,
+                    layout.plans[j].id,
+                    bi,
+                    bj
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_project_layout_keeps_labels_off_objects() {
+        let p = triangle_project();
+        let layout = plan_message_labels(&p);
+        for plan in &layout.plans {
+            let b = plan.box_(&layout.frames[plan.frame]);
+            for o in &p.objects {
+                assert!(
+                    !b.overlaps_rect(o.x, o.y, o.width, o.height, 0.0),
+                    "{} overlaps {}: box {:?}, object ({}, {}, {}, {})",
+                    plan.id,
+                    o.id,
+                    b,
+                    o.x,
+                    o.y,
+                    o.width,
+                    o.height
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_project_layout_keeps_labels_near_their_own_line() {
+        let p = triangle_project();
+        let layout = plan_message_labels(&p);
+        for plan in &layout.plans {
+            let f = &layout.frames[plan.frame];
+            // Distance from the label centre to its own line, which is exactly
+            // `normal` in the line's frame. A label that had to travel to the
+            // far side of the diagram would read as belonging to nothing.
+            assert!(
+                plan.normal.abs() <= MAX_NORMAL,
+                "{} escaped its line: {}", plan.id, plan.normal
+            );
+            let (cx, cy) = f.point(plan.along, plan.normal);
+            let (dx, dy) = (cx - f.mid_x, cy - f.mid_y);
+            assert!(
+                (dx * dx + dy * dy).sqrt() <= f.half_len + MAX_NORMAL,
+                "{} is nowhere near its line's midpoint", plan.id
+            );
+        }
+    }
+
+    #[test]
+    fn adding_a_message_does_not_move_the_earlier_ones() {
+        let p = triangle_project();
+        let before = plan_message_labels(&p);
+        let mut p2 = triangle_project();
+        p2.messages.push(msg("m7", "ca", "7", "log", "C", "A"));
+        let after = plan_message_labels(&p2);
+
+        // The first five labels are the ones the user was already reading. The
+        // sixth is on the same line as the new one, so it may shift; the rest
+        // must not, or adding a message reshuffles the whole diagram.
+        let moved: Vec<&str> = before
+            .plans
+            .iter()
+            .zip(after.plans.iter())
+            .filter(|(b, a)| (b.along, b.normal) != (a.along, a.normal))
+            .map(|(b, _)| b.id.as_str())
+            .collect();
+        assert!(
+            !moved.contains(&"m1") && !moved.contains(&"m2") && !moved.contains(&"m4"),
+            "early labels moved when a message was appended: {moved:?}"
+        );
+    }
+
+    #[test]
+    fn arrow_direction_matches_the_message_source() {
+        let p = triangle_project();
+        let layout = plan_message_labels(&p);
+        // m1 runs A -> B along an A -> B association: forward. m3 runs B -> A on
+        // the same line: reversed. Their arrows have to disagree, or the glyph
+        // is lying about one of them.
+        let dir = |id: &str| {
+            let i = layout.plans.iter().position(|p_| p_.id == id).unwrap();
+            layout.msg_meta[i].3
+        };
+        assert_ne!(dir("m1"), dir("m3"), "reversed message kept the same arrow");
+    }
+
+    #[test]
+    fn layout_ignores_messages_whose_association_is_gone() {
+        let mut p = triangle_project();
+        p.messages.push(msg("mX", "nope", "9", "x", "A", "B"));
+        let layout = plan_message_labels(&p);
+        // It is dropped rather than parked on an arbitrary line, which is the
+        // same class of bug as putting a message on associations[0].
+        assert_eq!(layout.plans.len(), 6);
+        assert!(!layout.plans.iter().any(|x| x.id == "mX"));
+    }
+
+    #[test]
+    fn chip_width_grows_with_text_and_never_collapses() {
+        let short = chip_w("1", 12.0);
+        let long = chip_w("do_request", 12.0);
+        assert!(long > short);
+        assert!(chip_w("", 12.0) >= 12.0, "an empty chip must still be tappable");
+    }
+
+    #[test]
+    fn angle_chip_text_rounds_to_the_painted_value() {
+        assert_eq!(angle_chip_text(44.6), "45 deg");
+        assert_eq!(angle_chip_text(-0.4), "0 deg");
+    }
+
+    #[test]
+    fn angle_chip_scans_to_a_free_slot() {
+        let frame = h_frame(400.0);
+        // One wide band across the line: every slot within 80px of it is
+        // blocked (70 half-height + 9 half chip + 2 gap), so the nearest free
+        // slot is the 96px one. Scanning has to reach it rather than give up.
+        let labels = vec![LabelBox { cx: 400.0, cy: 300.0, hw: 500.0, hh: 70.0 }];
+        let off = solve_angle_chip(&frame, &labels, &[], -1.0);
+        assert!(off < 0.0, "chip crossed to the other side: {off}");
+        assert!(
+            off.abs() > 81.0 && off.abs() <= 101.0,
+            "chip did not scan to the first free slot: {off}"
+        );
+        // With nothing in the way it keeps the nearest slot.
+        assert_eq!(solve_angle_chip(&frame, &[], &[], -1.0), -CHIP_FIRST_GAP);
+    }
+
+    #[test]
+    fn a_clicked_label_targets_its_own_association_not_the_first_one() {
+        // A label sits on the midpoint of its own line, so clicking a label while
+        // Message mode is armed means "one more on that line". The lookup must
+        // return the owning association even when it is not associations[0].
+        let mut p = triangle_project();
+        // `bc` is not associations[0], so resolving to it proves no index-0 default.
+        p.messages.push(msg("m_last", "bc", "6", "ping", "B", "C"));
+        assert_ne!(p.associations[0].id, "bc");
+        assert_eq!(
+            message_owner_assoc(&p, "m_last").as_deref(),
+            Some("bc"),
+            "label click must resolve to the line it belongs to"
+        );
+        // A stale label id resolves to nothing rather than to some other line.
+        assert_eq!(message_owner_assoc(&p, "msg_ghost"), None);
+    }
+
+    #[test]
+    fn selecting_the_newest_line_wins_and_no_selection_still_refuses_to_guess() {
+        // The handoff repro, one step further: once the label click has resolved
+        // to `bc`, the resolver must keep choosing `bc` and never drift back to
+        // the older `ab`, and it must still refuse to pick anything when no line
+        // is selected.
+        let p = triangle_project();
+        let owner = message_owner_assoc(&p, "m4").expect("fixture label exists");
+        assert_eq!(owner, "bc");
+        assert_eq!(
+            message_target_assoc(&p, Some(&owner), true).as_deref(),
+            Ok("bc"),
+            "selected line is the target"
+        );
+        assert_eq!(
+            message_target_assoc(&p, None, true).err(),
+            Some("select the association line to place the message on"),
+            "with several lines and no selection it still refuses to guess"
+        );
+    }
+
+    #[test]
+    fn renumber_and_order_helpers_keep_sequence_contiguous() {
+        let mut p = RucdProject::new("test");
+        p.messages = vec![
+            Message { id: "m3".into(), association_id: "a1".into(), sequence_number: "3".into(), service_name: "c".into(), source_object_id: "A".into(), target_object_id: "B".into() },
+            Message { id: "m1".into(), association_id: "a1".into(), sequence_number: "1".into(), service_name: "a".into(), source_object_id: "A".into(), target_object_id: "B".into() },
+            Message { id: "m2".into(), association_id: "a1".into(), sequence_number: "2".into(), service_name: "b".into(), source_object_id: "A".into(), target_object_id: "B".into() },
+        ];
+        apply_message_order(&mut p, &["m2".to_string(), "m1".to_string(), "m3".to_string()]);
+        let got: Vec<(String, String)> = p
+            .messages
+            .iter()
+            .map(|m| (m.id.clone(), m.sequence_number.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("m2".to_string(), "1".to_string()),
+                ("m1".to_string(), "2".to_string()),
+                ("m3".to_string(), "3".to_string()),
+            ]
+        );
+    }
 }

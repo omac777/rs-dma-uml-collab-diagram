@@ -138,14 +138,18 @@ component TitleBarButton inherits Rectangle {
 // Custom button component for the toolbar to use the specific font
 component MenuButton inherits Rectangle {
     in property <string> label: "";
+    // True while this button's mode is armed (Association / Message). Cyan is
+    // the theme's "active affordance" colour, so an armed button reads as the
+    // same class of thing as a selected object.
+    in property <bool> active: false;
     callback clicked;
 
     // Auto-size width based on text content + padding
     width: txt.preferred_width + 24px;
     height: 30px;
-    background: Theme.bg_dim;
-    border-width: 1px;
-    border-color: Theme.border;
+    background: active ? Theme.bg_cyan_subtle : Theme.bg_dim;
+    border-width: active ? 2px : 1px;
+    border-color: active ? Theme.fg_cyan : Theme.border;
     border-radius: 4px;
 
     txt := Text {
@@ -159,7 +163,7 @@ component MenuButton inherits Rectangle {
         font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
-        color: Theme.fg_main;
+        color: active ? Theme.fg_cyan : Theme.fg_main;
     }
 
     TouchArea {
@@ -200,6 +204,12 @@ component WizardButton inherits Rectangle {
     }
 }
 
+// One message label: three adjacent chips (sequence, service, direction) whose
+// centre sits at the point the collision solver picked on the association's
+// normal. The chip widths come from Rust rather than from Slint text
+// measurement, because the solver in main.rs resolves overlaps using those same
+// boxes; if Slint measured its own, the rendered label could be wider than the
+// box that was spaced out and labels would still touch.
 component MessageLabel inherits Rectangle {
     in-out property <string> msg_id: "";
     in-out property <string> msg_seq: "";
@@ -209,8 +219,16 @@ component MessageLabel inherits Rectangle {
     in-out property <angle> msg_angle: 0deg;
     in-out property <bool> visible_msg: false;
     in-out property <bool> msg_reversed: false;
+    // Solver-owned box: chip widths and the group's height, all in px.
+    in-out property <length> seq_w: 0px;
+    in-out property <length> svc_w: 0px;
+    in-out property <length> dir_w: 0px;
+    in-out property <length> chip_h: 18px;
+    in-out property <bool> is_selected: false;
 
     callback msg_clicked(string);
+
+    property <length> group_w: seq_w + svc_w + dir_w;
 
     x: msg_x;
     y: msg_y;
@@ -221,20 +239,24 @@ component MessageLabel inherits Rectangle {
         transform-rotation: msg_angle;
 
         Rectangle {
-            x: -layout.preferred-width / 2;
-            y: -layout.preferred-height / 2;
-            width: layout.preferred-width;
-            height: layout.preferred-height;
+            x: -root.group_w / 2;
+            y: -root.chip_h / 2;
+            width: root.group_w;
+            height: root.chip_h;
+            // Selected message: cyan frame, so it reads like a selected object.
+            border-width: root.is_selected ? 2px : 0px;
+            border-color: Theme.fg_cyan;
+            border-radius: 3px;
 
-            layout := HorizontalLayout {
+            HorizontalLayout {
                 spacing: 0px;
                 padding: 0px;
                 alignment: center;
 
                 Rectangle {
                     background: Theme.chip_seq;
-                    width: t1.preferred_width + 4px;
-                    height: 18px;
+                    width: root.seq_w;
+                    height: root.chip_h;
                     visible: visible_msg;
                     t1 := Text {
                         text: msg_seq;
@@ -244,13 +266,14 @@ component MessageLabel inherits Rectangle {
                         color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                        overflow: clip;
                     }
                 }
 
                 Rectangle {
                     background: Theme.chip_service;
-                    width: t2.preferred_width + 4px;
-                    height: 18px;
+                    width: root.svc_w;
+                    height: root.chip_h;
                     visible: visible_msg;
                     t2 := Text {
                         text: msg_service;
@@ -260,26 +283,28 @@ component MessageLabel inherits Rectangle {
                         color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                        overflow: clip;
                     }
                 }
 
                 Rectangle {
-                    // Original "Sample Objects" style: orange direction chip.
-                    // The glyph flips (➔ / ⬅) so it always points along the
-                    // true message direction, and the whole label rotates
-                    // with the message.
+                    // Original "Sample Objects" style: direction chip. The
+                    // glyph flips (-> / <-) so it always points along the true
+                    // message direction, and the whole label rotates with the
+                    // message.
                     background: Theme.chip_direction;
-                    width: t3.preferred_width + 4px;
-                    height: 18px;
+                    width: root.dir_w;
+                    height: root.chip_h;
                     visible: visible_msg;
                     t3 := Text {
-                        text: root.msg_reversed ? "⬅" : "➔";
+                        text: root.msg_reversed ? "\u{2b05}" : "\u{2794}";
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 11px;
                         font-weight: 400;
                         color: Theme.fg_main;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                        overflow: clip;
                     }
                 }
             }
@@ -469,82 +494,115 @@ component ObjectRect inherits Rectangle {
     }
 }
 
+// The association's angle chip, drawn in the line's own rotated frame. Rust
+// owns its geometry because the anti-overlap solver in main.rs has to reason
+// about exactly the boxes the UI paints: the chip's offset along the normal and
+// its width come from the solver, not from Slint text measurement, so the
+// solved layout and the rendered layout cannot drift apart.
 component AssociationLine inherits Rectangle {
     in-out property <string> assoc_id: "";
+    // Midpoint of the line, in canvas coordinates.
     in-out property <length> assoc_x: 0px;
     in-out property <length> assoc_y: 0px;
     in-out property <length> assoc_len: 0px;
     in-out property <angle> assoc_angle: 0deg;
     in-out property <bool> visible_assoc: false;
+    // 0 = normal, 1 = selected, 2 = clickable candidate (Message mode armed).
     in-out property <int> selection_state: 0;
+    // Thickness of the clickable band. The stroke is painted inside it, so the
+    // hit region and the visible line are the same rectangle.
+    //
+    // An 18px band is hard to aim at, and in Message mode the user has to hit
+    // exactly this band to place a label. Widening it while armed costs nothing
+    // (the stroke inside stays 3px, so nothing looks thicker) and makes the
+    // intended target reachable.
+    property <length> hit-height: root.selection_state == 2 ? 30px : 18px;
+    // Angle chip: text plus its box in the line's frame (see above).
+    in-out property <string> chip_text: "";
+    in-out property <length> chip_offset: 0px;
+    in-out property <length> chip_w: 100px;
+    in-out property <length> chip_h: 18px;
 
-    callback association_line_clicked;
+    callback association_line_clicked(string);
 
+    // Zero-size anchor at the midpoint; everything below hangs off it in the
+    // line's own frame. Same trick MessageLabel uses.
     x: assoc_x;
     y: assoc_y;
-    width: assoc_len;
-    height: 8px;
-    background: transparent;
-
-    Rectangle {
-        x: -assoc_len / 2;
-        y: 2px;
-        width: assoc_len;
-        height: 3px;
-        background: selection_state == 2 ? Theme.fg_magenta :
-                    selection_state == 1 ? Theme.fg_cyan :
-                    (visible_assoc ? Theme.fg_dim : transparent);
-        transform-rotation: assoc_angle;
-    }
-
-    property <string> clicked_assoc_id: "";
-    TouchArea {
-        clicked => {
-            root.clicked_assoc_id = root.assoc_id;
-            root.association_line_clicked();
-        }
-    }
-}
-
-// Original "Sample Objects" angle chip: shows the association angle in
-// degrees, rotated with the line. The Properties panel documents it ("Cyan
-// boxes show association angles"), so it is part of the intended render, not
-// debug cruft.
-component AngleChip inherits Rectangle {
-    in-out property <length> chip_x: 0px;
-    in-out property <length> chip_y: 0px;
-    in-out property <angle> chip_angle: 0deg;
-    in-out property <string> chip_text: "";
-
-    x: chip_x;
-    y: chip_y;
     width: 0px;
     height: 0px;
     clip: false;
 
-    Rectangle {
-        transform-rotation: chip_angle;
+    // Local frame: +x runs from the source end to the target end, +y along the
+    // normal the labels stack on. The stroke, the chip and the hit area all live
+    // inside this one rotated Rectangle, which is what fixes the old mismatch
+    // where the hit band was an unrotated sibling offset half a line-length
+    // away from the painted line.
+    //
+    // `origin` defaults to the centre, so the frame rotates about the midpoint
+    // and its y axis is exactly (-sin a, cos a) - the same (perp_x, perp_y) the
+    // Rust layout uses. `chip_offset` therefore means the same thing on both
+    // sides of the boundary, and it is the same normal the message stack and
+    // the MessageLabel chips are placed on.
+    //
+    // Keeping the hit area inside the rotated item also makes rendering and
+    // input agree on every backend: a renderer that reports no transform
+    // support (the software renderer, where rotate() is a no-op) both paints
+    // and hit-tests the unrotated band, so the two never diverge.
+    local := Rectangle {
+        x: -root.assoc_len / 2;
+        y: -parent.hit-height / 2;
+        width: root.assoc_len;
+        height: parent.hit-height;
+        transform-rotation: root.assoc_angle;
+        clip: false;
+
+        // The line itself. Selected reads as cyan and thicker, exactly the way
+        // a selected object reads as a cyan border, so "this is the thing I
+        // picked" looks the same for both kinds of element.
         Rectangle {
-            x: -50px;
-            y: -9px;
-            width: 100px;
-            height: 18px;
-            background: Theme.fg_cyan;
+            y: (parent.height - (root.selection_state == 1 ? 5px : 3px)) / 2;
+            height: root.selection_state == 1 ? 5px : 3px;
+            width: parent.width;
+            opacity: root.selection_state == 2 ? 0.6 : 1.0;
+            background: root.selection_state == 1 ? Theme.fg_cyan :
+                        root.selection_state == 2 ? Theme.fg_cyan_warmer :
+                        (root.visible_assoc ? Theme.fg_dim : transparent);
+        }
+
+        // Cyan angle chip (original "Sample Objects" spirit; documented in the
+        // Properties panel, so part of the intended render, not debug cruft).
+        if (root.chip_text != "") : Rectangle {
+            x: (parent.width - root.chip_w) / 2;
+            y: parent.height / 2 + root.chip_offset - root.chip_h / 2;
+            width: root.chip_w;
+            height: root.chip_h;
+            visible: root.visible_assoc;
+            border-radius: 2px;
             border-width: 1px;
             border-color: Theme.fg_on_accent;
+            background: Theme.fg_cyan;
+
             Text {
-                x: 0px;
-                y: 0px;
-                width: 100px;
-                height: 18px;
-                color: Theme.fg_on_accent;
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                text: root.chip_text;
                 font-family: "Atkinson Hyperlegible Mono";
                 font-size: 12px;
                 font-weight: 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                text: chip_text;
+                overflow: clip;
+                color: Theme.fg_on_accent;
             }
+        }
+
+        // Always live: clicking a line selects the association, which is what
+        // arms the Message flow. Objects and message labels are declared after
+        // this component, so they are hit-tested first and a press on one of
+        // them never reaches here.
+        TouchArea {
+            clicked => { root.association_line_clicked(root.assoc_id); }
         }
     }
 }
@@ -572,12 +630,15 @@ struct CanvasAssoc {
     y: float,        // midpoint y
     len: float,      // full association length
     angle: float,    // degrees
-    sel_state: int,  // 0 = normal
+    sel_state: int,  // 0 = normal, 1 = selected, 2 = clickable in Message mode
     // Original "Sample Objects" spirit: a cyan chip showing the association
-    // angle, placed one pitch beyond the message stack on the same side as the
-    // first (earliest) message. Documented in the Properties panel.
-    angle_chip_x: float,
-    angle_chip_y: float,
+    // angle, placed clear of the message stack. Documented in the Properties
+    // panel. Rust derives all three fields: the solver has to know the chip's
+    // box to keep it off the labels, and the text is the solver's rounding of
+    // the angle, so Slint must not re-derive either of them.
+    chip_text: string,
+    chip_w: float,
+    chip_offset: float, // px along the line normal, from the line to the centre
 }
 
 struct CanvasMsg {
@@ -588,6 +649,12 @@ struct CanvasMsg {
     y: float,
     angle: float,     // degrees
     reversed: bool,   // message runs target->source; flips the arrow only
+    selected: bool,   // cyan outline, matches how a selected object reads
+    // Chip widths in px, from the same monospace estimate the overlap solver
+    // uses. Slint paints exactly the boxes that were spaced out.
+    seq_w: float,
+    svc_w: float,
+    dir_w: float,
 }
 
 component DuckTypeWizard inherits Rectangle {
@@ -741,6 +808,7 @@ component DuckTypeWizard inherits Rectangle {
                     width: 440px;
                     height: 20px;
                     text <=> type_input;
+                    accepted => { next_step(); }
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
                     // Explicit fg so the OS color scheme cannot invert it against the
@@ -795,6 +863,7 @@ component DuckTypeWizard inherits Rectangle {
                     height: 80px;
                     color: Theme.fg_main;
                     text <=> fields_input;
+                    accepted => { next_step(); }
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
                 }
@@ -856,6 +925,7 @@ component DuckTypeWizard inherits Rectangle {
                     height: 80px;
                     color: Theme.fg_main;
                     text <=> services_input;
+                    accepted => { next_step(); }
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
                 }
@@ -920,6 +990,7 @@ component DuckTypeWizard inherits Rectangle {
                     height: 80px;
                     color: Theme.fg_main;
                     text <=> enums_input;
+                    accepted => { next_step(); }
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
                 }
@@ -990,6 +1061,7 @@ component DuckTypeWizard inherits Rectangle {
                     width: 440px;
                     height: 20px;
                     text <=> instantiation_name_input;
+                    accepted => { create_duck_type(); }
                     font-family: "Atkinson Hyperlegible Mono";
                     font-size: 14px;
                     color: Theme.fg_main;
@@ -1142,6 +1214,13 @@ export component MainWindow inherits Window {
     in-out property <string> selected_obj_id: "";
     in-out property <string> selected_obj_name: "";
     in-out property <string> selected_obj_type: "";
+    // Association selection. Separate from object and message selection: an
+    // association is what the Message flow attaches a message to, so it needs
+    // its own visible "I picked this one" state (cyan line, same colour
+    // language as a selected object).
+    in-out property <string> selected_assoc_id: "";
+    in-out property <string> selected_assoc_label: "";
+    in-out property <int> selected_assoc_msg_count: 0;
     in-out property <length> selected_obj_center_x: 0px;
     in-out property <length> selected_obj_center_y: 0px;
     // Message selection + edit buffers for the Properties pane. The message
@@ -1185,9 +1264,20 @@ export component MainWindow inherits Window {
             MenuButton { label: "Open"; clicked => { open_project(); } }
             MenuButton { label: "Undo"; clicked => { undo_action(); } }
             MenuButton { label: "Redo"; clicked => { redo_action(); } }
+            // Armed modes read cyan, the same colour language as a selected
+            // object, so "the toolbar is waiting for a canvas click" is
+            // visible rather than something you have to remember.
             MenuButton { label: "+Object"; clicked => { add_object(); } }
-            MenuButton { label: "Association"; clicked => { start_association(); } }
-            MenuButton { label: "Message"; clicked => { add_message(); } }
+            MenuButton {
+                label: creating_association ? "Pick target..." : "Association";
+                active: creating_association;
+                clicked => { start_association(); }
+            }
+            MenuButton {
+                label: creating_message ? "Pick a line..." : "Message";
+                active: creating_message;
+                clicked => { add_message(); }
+            }
             MenuButton { label: "Layout"; clicked => { layout_objects(); } }
             MenuButton { label: "Ingest Rust"; clicked => { ingest_sources(); } }
             MenuButton { label: "Sample Objects"; clicked => { show_sample(); } }
@@ -1238,15 +1328,10 @@ export component MainWindow inherits Window {
                 assoc_angle: a.angle * 1deg;
                 visible_assoc: true;
                 selection_state: a.sel_state;
-                association_line_clicked => { association_line_clicked(a.id); }
-            }
-
-            // Cyan angle chips, one per association (original spirit).
-            for a[index] in canvas_assocs : AngleChip {
-                chip_x: a.angle_chip_x * 1px;
-                chip_y: a.angle_chip_y * 1px;
-                chip_angle: a.angle * 1deg;
-                chip_text: Math.round(a.angle) + " deg";
+                chip_text: a.chip_text;
+                chip_w: a.chip_w * 1px;
+                chip_offset: a.chip_offset * 1px;
+                association_line_clicked(id) => { association_line_clicked(id); }
             }
 
             for o[index] in canvas_objects : ObjectRect {
@@ -1273,6 +1358,10 @@ export component MainWindow inherits Window {
                 msg_angle: m.angle * 1deg;
                 msg_reversed: m.reversed;
                 visible_msg: true;
+                seq_w: m.seq_w * 1px;
+                svc_w: m.svc_w * 1px;
+                dir_w: m.dir_w * 1px;
+                is_selected: m.selected;
                 msg_clicked => { message_clicked(m.id); }
             }
         }
@@ -1287,10 +1376,26 @@ export component MainWindow inherits Window {
         background: Theme.bg_dim; border-width: 1px; border-color: Theme.border;
         Text { x: 15px; y: 15px; text: "Properties"; font-family: "Atkinson Hyperlegible Mono"; font-size: 16px; font-weight: 700; color: Theme.fg_main; }
         // T15: bind to the selected_obj_* properties render_all actually sets.
-        Text { x: 15px; y: 50px; text: "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None"); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: Theme.fg_secondary; }
-        Text { x: 15px; y: 85px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; color: Theme.fg_secondary; }
-        Rectangle { x: 15px; y: 120px; width: properties_width - 30px; height: 1px; background: Theme.border; }
-        Text { x: 15px; y: 140px; text: "Click an object to select it"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; }
+        // Selection summary. An association selection gets its own line: the
+        // Message flow needs it, because the flow attaches a message to the
+        // association that is currently highlighted and the user has to be
+        // able to see which one that is.
+        Text {
+            x: 15px; y: 50px; width: properties_width - 30px;
+            text: selected_assoc_id != "" ?
+                  "Assoc: " + selected_assoc_label +
+                  "  (" + selected_assoc_msg_count + " msgs)" :
+                  "Selected: " + (has_selection && selected_obj_name != "" ? selected_obj_name : "None");
+            font-family: "Atkinson Hyperlegible Mono";
+            font-size: 13px;
+            font-weight: 400;
+            horizontal-alignment: left;
+            color: selected_assoc_id != "" ? Theme.fg_cyan : Theme.fg_secondary;
+        }
+        Text { x: 15px; y: 75px; width: properties_width - 30px; text: selected_assoc_id != "" ? (creating_message ? "Press Message again to place a message on it" : "Press Message, then click this line") : ""; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; horizontal-alignment: left; color: Theme.fg_dim; }
+        Text { x: 15px; y: 100px; width: properties_width - 30px; text: "Type: " + (has_selection ? selected_obj_type : ""); font-family: "Atkinson Hyperlegible Mono"; font-size: 13px; font-weight: 400; horizontal-alignment: left; color: Theme.fg_secondary; }
+        Rectangle { x: 15px; y: 128px; width: properties_width - 30px; height: 1px; background: Theme.border; }
+        Text { x: 15px; y: 140px; width: properties_width - 30px; text: "Click an object or an association line"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; horizontal-alignment: left; color: Theme.fg_dim; }
         Text { x: 15px; y: 165px; width: properties_width - 30px; text: "Note: Cyan boxes show association angles"; font-family: "Atkinson Hyperlegible Mono"; font-size: 11px; font-weight: 400; color: Theme.fg_dim; }
 
         // Properties-pane editors. `if` (not `visible:`) so a hidden editor
@@ -1341,6 +1446,7 @@ export component MainWindow inherits Window {
                     TextInput {
                         x: 8px; y: 5px; width: 260px; height: 20px;
                         text <=> msg_edit_service_name;
+                        accepted => { apply_message_edit(); }
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
                         color: Theme.fg_main;
@@ -1528,6 +1634,7 @@ export component MainWindow inherits Window {
                     TextInput {
                         x: 8px; y: 6px; width: 260px; height: 44px;
                         text <=> obj_edit_attrs;
+                        accepted => { apply_object_edit(); }
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
                         color: Theme.fg_main;
@@ -1552,6 +1659,7 @@ export component MainWindow inherits Window {
                     TextInput {
                         x: 8px; y: 6px; width: 260px; height: 44px;
                         text <=> obj_edit_services;
+                        accepted => { apply_object_edit(); }
                         font-family: "Atkinson Hyperlegible Mono";
                         font-size: 13px;
                         color: Theme.fg_main;
