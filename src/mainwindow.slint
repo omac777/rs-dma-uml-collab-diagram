@@ -1415,6 +1415,9 @@ export component MainWindow inherits Window {
     Rectangle {
         x: root.width - properties_width; y: canvas_y; width: properties_width; height: root.height - canvas_y;
         background: Theme.bg_dim; border-width: 1px; border-color: Theme.border;
+        // Without this the pane paints its editor rows straight over the window
+        // edge, so content that does not fit looks present but is unreachable.
+        clip: true;
         Text { x: 15px; y: 15px; text: "Properties"; font-family: "Atkinson Hyperlegible Mono"; font-size: 16px; font-weight: 700; color: Theme.fg_main; }
         // T15: bind to the selected_obj_* properties render_all actually sets.
         // Selection summary. An association selection gets its own line: the
@@ -1447,14 +1450,31 @@ export component MainWindow inherits Window {
         // leaves the layout tree entirely (T17 lesson). Explicit colors are
         // pinned everywhere: the fluent style follows the OS color scheme and
         // its default text colour can match the themed backgrounds.
-        VerticalLayout {
+        // Scrollable editor viewport. `Flickable` is the builtin element here, not
+        // the std-widgets export, so it is used unqualified and must not be imported.
+        //
+        // The RTM row grows as fields are added, so the content cannot be assumed
+        // to fit: at 1200x750 the expanded card needs about 629px and the viewport
+        // has 461px. Sizing the content from `preferred-height` rather than a fixed
+        // height is what makes Apply reachable again. Binding content-height to a
+        // viewport-sized element loops instead, and giving the inner layout a y
+        // offset makes the automatic content-height short by exactly that offset,
+        // hiding the last rows. Hence x/y at zero and an explicit preferred-height.
+        pane_scroll := Flickable {
             x: 15px;
             y: 190px;
             width: properties_width - 30px;
             height: root.height - canvas_y - 205px;
-            padding: 0px;
-            spacing: 6px;
-            alignment: start;
+            interactive: true;
+            content-height: pane_form.preferred-height;
+
+            pane_form := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                padding: 0px;
+                spacing: 6px;
+                alignment: start;
 
             // Message editor: shows when a message label was clicked.
             //
@@ -1642,10 +1662,19 @@ export component MainWindow inherits Window {
 
                     // Direction toggle. Custom chips (not std CheckBox/ComboBox):
                     // explicit Theme colors keep contrast regardless of the OS color scheme.
+                    //
+                    // Stretched, not fixed-width. The two chips used to be 136px and
+                    // 138px in a row that is only 270px wide at the default pane width,
+                    // and Slint honours a hard `width` binding rather than shrinking it,
+                    // so the right chip was painted across the card border. Stretch with
+                    // `min-width: 0` lets the row divide the available space, which also
+                    // tracks the pane when the user narrows it.
                     HorizontalLayout {
                     spacing: 4px;
                     Rectangle {
-                        width: 136px; height: 28px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 28px;
                     background: msg_edit_reversed ? Theme.bg_button : Theme.bg_selected;
                     border-width: 1px;
                     border-color: msg_edit_reversed ? Theme.border : Theme.border_object_selected;
@@ -1665,7 +1694,9 @@ export component MainWindow inherits Window {
                         TouchArea { clicked => { msg_edit_reversed = false; } }
                     }
                     Rectangle {
-                        width: 138px; height: 28px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 28px;
                     background: msg_edit_reversed ? Theme.bg_selected : Theme.bg_button;
                     border-width: 1px;
                     border-color: msg_edit_reversed ? Theme.border_object_selected : Theme.border;
@@ -1765,15 +1796,22 @@ export component MainWindow inherits Window {
 
                     // Move Up: target = current - displacement. Move Down: +.
                     // Both clamp to the valid range in the rust handler.
+                    //
+                    // Width is overridden at the instance site. `WizardButton` binds its
+                    // own width from the label's preferred width, and stretch on an
+                    // instance does not beat a width the component sets internally, so
+                    // the override has to happen here. Splitting `msg_form.width` minus
+                    // the row spacing gives an exact fit. No `min-width`: Slint rejects
+                    // an explicit width together with a minimum on the same item.
                     HorizontalLayout {
                     spacing: 4px;
                     WizardButton {
-                    width: 136px;
+                    width: (msg_form.width - 4px) / 2;
                     label: "\u{25b2} Move Up";
                     clicked => { move_message_up(msg_edit_displacement); }
                 }
                 WizardButton {
-                    width: 136px;
+                    width: (msg_form.width - 4px) / 2;
                     label: "\u{25bc} Move Down";
                     clicked => { move_message_down(msg_edit_displacement); }
                     }
@@ -1863,6 +1901,35 @@ export component MainWindow inherits Window {
                     primary: true;
                     clicked => { apply_object_edit(); }
                 }
+            }
+            }
+        }
+
+        // The builtin Flickable draws no scrollbar, so overflow would be invisible.
+        // Only shown while the content is actually taller than the viewport, with the
+        // thumb clamped inside the track. `content-height - height` would divide by
+        // zero when nothing overflows, hence the guard. Note `self.height` rather than
+        // a bare `height`, which does not resolve to the element's own size here.
+        property <float> pane-track:
+            pane_scroll.content-height > pane_scroll.height
+              ? Math.max(0.0, Math.min(1.0,
+                    pane_scroll.content-y / (pane_scroll.content-height - pane_scroll.height)))
+              : 0.0;
+
+        if pane_form.preferred-height > pane_scroll.height : Rectangle {
+            x: pane_scroll.x + pane_scroll.width - 4px;
+            y: pane_scroll.y;
+            width: 3px;
+            height: pane_scroll.height;
+            background: Theme.border;
+            border-radius: 1px;
+
+            Rectangle {
+                width: parent.width;
+                height: Math.max(20px, parent.height * (pane_scroll.height / pane_scroll.content-height));
+                y: (parent.height - self.height) * pane-track;
+                background: Theme.fg_dim;
+                border-radius: 1px;
             }
         }
     }
